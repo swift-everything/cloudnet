@@ -1,6 +1,6 @@
 # 让 AI 操作 cloudnet
 
-[English](mcp-en.md) · [返回 cloudnet](../README_CN.md)
+[English](mcp-en.md) · [返回 cloudnet](../README.md)
 
 ## 首次连接
 

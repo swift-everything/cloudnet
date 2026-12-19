@@ -1,6 +1,6 @@
 # Kumone on iOS and iPadOS
 
-[简体中文](ios-zh.md) · [cloudnet for macOS](../README.md)
+[简体中文](ios-zh.md) · [cloudnet for macOS](../README_EN.md)
 
 The [iOS project](../ios) keeps the upstream name Kumone. The cloudnet DMG contains only the Mac app.
 

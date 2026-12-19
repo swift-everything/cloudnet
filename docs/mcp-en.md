@@ -1,6 +1,6 @@
 # Control cloudnet with an AI client
 
-[简体中文](mcp.md) · [Back to cloudnet](../README.md)
+[简体中文](mcp.md) · [Back to cloudnet](../README_EN.md)
 
 ## Connect on this Mac
 

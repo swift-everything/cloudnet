@@ -1,6 +1,6 @@
 # Kumone 的 iOS 与 iPadOS 工程
 
-[English](ios.md) · [返回 cloudnet](../README_CN.md)
+[English](ios.md) · [返回 cloudnet](../README.md)
 
 [iOS 工程](../ios) 沿用上游名称 Kumone。cloudnet 的 DMG 仅包含 Mac 应用。
 
