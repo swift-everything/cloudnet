@@ -8,15 +8,38 @@
 
 ![cloudnet Home with new albums, recommended playlists, and a floating player bar](docs/screenshots/en/home.webp)
 
-## Install
+## Quick start
 
 Requires **macOS 15 or later** on Apple Silicon or Intel. The universal DMG for version 0.1.0 is about 22 MB. This test build is ad hoc signed and has not been notarized by Apple.
 
-1. Open the DMG and drag **cloudnet** to Applications. If you have the source archive, [build the app](#build-from-source) first.
-2. If **Before You Start** appears on first launch, answer the two arithmetic questions and click **Get Started**.
-3. Click **Sign In** at the bottom of the sidebar. Scan the QR code with the NetEase Cloud Music mobile app to access your liked songs, playlists, and daily recommendations.
+1. **Install.** Open the DMG and drag **cloudnet** to Applications. If you have the source archive, [build the app](#build-from-source) first. Quit [Kumone](https://github.com/missuo/kumone) before switching. Both apps share sign-in data, your library, and playback history. Existing `kumone://` links still work.
+2. **Play a song.** Open cloudnet. If **Before You Start** appears, answer the two arithmetic questions and click **Get Started**. Choose **Search** in the sidebar, enter a song title, and play a result. To access your playlists, click **Sign In** and scan the QR code with the NetEase Cloud Music mobile app.
+3. **Connect AI (optional).** Keep cloudnet running. Press `⌘ ,`, open **AI & MCP**, turn on **Enable local MCP**, and click **Copy Prompt**. Paste it into a trusted AI client on the same Mac that supports local `stdio` servers. Once connected, ask “What’s playing in cloudnet?”
 
-Switching from [Kumone](https://github.com/missuo/kumone)? Quit it before opening cloudnet. Both apps share sign-in data, your library, and playback history. Existing `kumone://` links still work.
+### Set up with an agent
+
+You can also paste this prompt into an agent that can operate your Mac. It checks for an existing installation and connection first.
+
+```text
+Help me install cloudnet on this Mac and connect it to this AI client.
+
+Reuse any existing installation. If MCP is already connected, skip to verification.
+If cloudnet is missing, use my DMG or source archive first. Otherwise check
+https://github.com/swift-everything/cloudnet for an official release.
+If only source is available, follow the README to build it.
+If you cannot access the project, tell me what you need.
+
+Open cloudnet. Leave first-run questions and QR sign-in to me.
+If MCP setup is needed, ask me for the prompt from Settings → AI & MCP → Copy Prompt.
+Use its command and args exactly as supplied for the user-level cloudnet stdio entry.
+Preserve other settings. Do not read or display keys.
+If automatic setup is unavailable, give me manual steps for this client.
+
+Reconnect and check tools/list. If available, call get_playback_state once.
+Report the playback state, song, and artist. An empty player is a successful check.
+Keep verification read-only. Do not start playback or change the volume,
+queue, playlists, or permissions.
+```
 
 ## Listen
 
@@ -45,8 +68,6 @@ cloudnet includes a local MCP server, disabled by default. Once connected, try a
 > Reorder the next tracks so the same artist never plays twice in a row. Keep the current song playing.
 
 > Compare my listening time this week with last week and name the three artists I spent the most time listening to.
-
-Press `⌘ ,` and open **AI & MCP**. Turn on **Enable local MCP**, then click **Copy Prompt**. Paste the prompt into a trusted AI client on the same Mac that supports local `stdio` servers. Follow its setup steps and keep cloudnet running.
 
 **Listening history and playlist changes require separate permissions.** cloudnet asks for confirmation before creating a private playlist or adding or removing tracks. The AI client may send data it can read to its model provider. Keep the connection prompt private. See the [MCP setup and permissions guide](docs/mcp-en.md).
 
