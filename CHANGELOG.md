@@ -7,6 +7,32 @@
 `---` 分隔，随后是完整的**中文**部分（`### 新增` / `### 修复` / `### 改进`）。英文块与中文块
 的条目一一对应、顺序一致。（0.3.19 起采用此双语分块格式；更早的版本沿用旧的中英交替格式。）
 
+## 0.1.0 - 2026-12-19
+
+### Added
+
+- cloudnet for macOS 15 and later runs on Apple Silicon and Intel. It builds on Kumone and keeps existing sign-in, library and playback data.
+- The mini player shows lyrics or the queue. Immersive playback includes a moving album background, adjustable lyrics and comments.
+- The local MCP server lets an AI client search for music, control playback and reorder the queue. Listening reports and playlist changes require separate permissions in Settings.
+
+### Fixed
+
+- Local builds no longer check for Kumone updates. Release builds omit local project paths from compiled MLX diagnostics.
+
+---
+
+### 新增
+
+- cloudnet 支持 macOS 15 及以上版本，兼容 Apple Silicon 和 Intel。应用基于 Kumone 开发，沿用原有登录状态、音乐库和播放数据。
+- 迷你播放器可展开歌词和队列。沉浸播放支持动态封面背景、歌词排版和评论。
+- 本地 MCP 服务允许 AI 客户端搜歌、控制播放和调整队列。听歌报告和修改歌单的权限需要在设置中单独开启。
+
+### 修复
+
+- 本地构建已停止检查 Kumone 的更新。发布构建移除了 MLX 诊断信息中的本机工程路径。
+
+## Kumone history / 上游版本记录
+
 ## 0.4.2 - 2026-12-12
 
 ### Fixed
@@ -1117,7 +1143,7 @@
 - Switching back to Home from other pages jittered the sidebar and flashed skeletons (Home and Explore page state is now kept across sidebar switches, no reloading)
 - 从每日推荐等页面切回推荐时，侧边栏抖动、首页闪骨架屏的问题（首页与精选的页面状态现在跨切换保留，不再重复加载）
 
-## 0.1.0 - 2026-08-16
+## Kumone 0.1.0 - 2026-08-16
 
 ### Added / 新增
 

@@ -22,6 +22,7 @@ Apple Music–inspired interface · Synced lyrics · Mini player · Local MCP
 [![License](https://img.shields.io/badge/license-LGPL--3.0--only-orange)](LICENSE)
 
 <table>
+  <caption>Screenshots from upstream Kumone</caption>
   <tr>
     <td><img src="docs/screenshot-home.png" alt="Home" /></td>
     <td><img src="docs/screenshot-nowplaying.png" alt="Now Playing" /></td>
@@ -159,6 +160,7 @@ Requires macOS 15+ and Xcode 26+.
 export SWIFT_BUILD_FLAGS="--build-system native"
 swift build --build-system native # compile
 Scripts/build-app.sh           # package the .app (outputs .build/app/cloudnet.app)
+ARCHES="arm64 x86_64" FETCH_MLX_METALLIB=1 Scripts/build-app.sh release  # Universal release build
 Scripts/compile_and_run.sh     # kill → repackage → relaunch
 ```
 

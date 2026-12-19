@@ -22,6 +22,7 @@ Apple Music 风格界面 · 同步歌词 · 迷你播放器 · 本地 MCP
 [![License](https://img.shields.io/badge/license-LGPL--3.0--only-orange)](LICENSE)
 
 <table>
+  <caption>上游 Kumone 界面截图</caption>
   <tr>
     <td><img src="docs/screenshot-home.png" alt="推荐" /></td>
     <td><img src="docs/screenshot-nowplaying.png" alt="沉浸播放页" /></td>
@@ -106,6 +107,7 @@ make configure           # 切回默认的无 CarPlay 构建
 export SWIFT_BUILD_FLAGS="--build-system native"
 swift build --build-system native # 编译
 Scripts/build-app.sh           # 打包 .app（输出 .build/app/cloudnet.app）
+ARCHES="arm64 x86_64" FETCH_MLX_METALLIB=1 Scripts/build-app.sh release  # 构建通用发布版
 Scripts/compile_and_run.sh     # 杀进程 → 重新打包 → 启动
 ```
 
