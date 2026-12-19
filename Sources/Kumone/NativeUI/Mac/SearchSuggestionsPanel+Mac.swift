@@ -33,6 +33,7 @@ final class SearchSuggestionsController {
         didSet { listView.highlighted = highlighted }
     }
     private var text = ""
+    private var suppressedUntilEdit = false
     private var bag = CancellableBag()
     private var windowObservers: [NSObjectProtocol] = []
 
@@ -70,9 +71,44 @@ final class SearchSuggestionsController {
             .store(in: &bag)
     }
 
+    deinit {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        if Thread.isMainThread {
+            let panel = self.panel
+            MainActor.assumeIsolated {
+                panel.parent?.removeChildWindow(panel)
+                panel.orderOut(nil)
+            }
+        }
+    }
+
+    /// Explicitly closes and detaches the floating suggestions panel.
+    func dismiss() {
+        suppressedUntilEdit = true
+        hide()
+    }
+
+    /// Synchronises programmatic `field.stringValue` replacements (e.g. history
+    /// or trending clicks) so stale link/suggestion state cannot linger.
+    func syncExternalText(_ newText: String) {
+        suppressedUntilEdit = true
+        text = newText
+        model.query = ""
+        entries = []
+        listView.setEntries([])
+        hide()
+    }
+
+    /// Keeps the floating child panel aligned if the field moved while visible.
+    func repositionIfVisible() {
+        guard panel.isVisible else { return }
+        show()
+    }
+
     // MARK: Input
 
     private func textChanged(_ text: String) {
+        suppressedUntilEdit = false
         self.text = text
         model.query = text
         highlighted = nil
@@ -96,17 +132,19 @@ final class SearchSuggestionsController {
                 pick(highlighted)
                 return true
             }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let currentText = field?.stringValue ?? text
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, MusicLinkOpener.containsLink(trimmed) {
-                finish()
+                syncExternalText(currentText)
+                field?.resignFocus()
                 MusicLinkOpener.open(text: trimmed)
                 return true
             }
-            hide()
+            dismiss()
             return false
         case #selector(NSResponder.cancelOperation(_:)):
             guard panel.isVisible else { return false }
-            hide()
+            dismiss()
             return true
         default:
             return false
@@ -146,7 +184,12 @@ final class SearchSuggestionsController {
             listView.setEntries(entries)
             listView.highlighted = highlighted
         }
-        if entries.isEmpty || !(field?.window?.isKeyWindow ?? false) || field?.stringValue.isEmpty == true {
+        let canPresent = !suppressedUntilEdit
+            && (field?.hasFocus == true)
+            && (field?.window?.isKeyWindow == true)
+            && (field?.stringValue == text)
+            && !trimmed.isEmpty
+        if entries.isEmpty || !canPresent {
             hide()
         } else {
             show()
@@ -188,7 +231,9 @@ final class SearchSuggestionsController {
         let height = min(listView.contentHeight + 12, maxHeight(in: window))
         let capsule = field.convert(field.capsuleFrame, to: nil)
         let onScreen = window.convertToScreen(capsule)
-        let frame = NSRect(x: onScreen.maxX - Self.width, y: onScreen.minY - 6 - height,
+        let maxX = (window.screen?.visibleFrame.maxX ?? window.frame.maxX) - Self.width - 8
+        let x = min(onScreen.minX, maxX)
+        let frame = NSRect(x: x, y: onScreen.minY - 6 - height,
                            width: Self.width, height: height)
         panel.setFrame(frame, display: true)
         if panel.parent == nil {
@@ -216,9 +261,9 @@ final class SearchSuggestionsController {
     private func observe(_ window: NSWindow) {
         let center = NotificationCenter.default
         for name in [NSWindow.didResignKeyNotification, NSWindow.willStartLiveResizeNotification,
-                     NSWindow.didMiniaturizeNotification] {
+                     NSWindow.didMiniaturizeNotification, .sidebarWillToggle] {
             windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hide() }
+                MainActor.assumeIsolated { self?.dismiss() }
             })
         }
     }
@@ -242,7 +287,8 @@ final class SearchSuggestionsController {
         guard !entries.isEmpty, let field, let window = field.window else { return }
         let height = min(listView.contentHeight + 12, maxHeight(in: window))
         let capsule = window.convertToScreen(field.convert(field.capsuleFrame, to: nil))
-        panel.setFrame(NSRect(x: capsule.maxX - Self.width, y: capsule.minY - 6 - height, width: Self.width,
+        let maxX = (window.screen?.visibleFrame.maxX ?? window.frame.maxX) - Self.width - 8
+        panel.setFrame(NSRect(x: min(capsule.minX, maxX), y: capsule.minY - 6 - height, width: Self.width,
                               height: height), display: true)
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)

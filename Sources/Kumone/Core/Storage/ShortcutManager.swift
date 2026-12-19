@@ -88,6 +88,13 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
     case closeImmersive
     case volumeUp
     case volumeDown
+    case increaseLyricsSize
+    case decreaseLyricsSize
+    case resetLyricsSize
+
+    var changesLyricsSize: Bool {
+        self == .increaseLyricsSize || self == .decreaseLyricsSize || self == .resetLyricsSize
+    }
 
     public var id: String { rawValue }
 
@@ -104,6 +111,9 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
         case .closeImmersive: return String(localized: "关闭播放页")
         case .volumeUp: return String(localized: "增加音量")
         case .volumeDown: return String(localized: "减少音量")
+        case .increaseLyricsSize: return String(localized: "放大歌词")
+        case .decreaseLyricsSize: return String(localized: "缩小歌词")
+        case .resetLyricsSize: return String(localized: "还原歌词字号")
         }
     }
 
@@ -120,6 +130,9 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
         case .closeImmersive: return UserShortcut(key: "", modifiers: [])
         case .volumeUp: return UserShortcut(key: "\u{F700}", modifiers: [.command])
         case .volumeDown: return UserShortcut(key: "\u{F701}", modifiers: [.command])
+        case .increaseLyricsSize: return UserShortcut(key: "+", modifiers: .command)
+        case .decreaseLyricsSize: return UserShortcut(key: "-", modifiers: .command)
+        case .resetLyricsSize: return UserShortcut(key: "0", modifiers: .command)
         }
     }
 }
@@ -262,30 +275,35 @@ final class ShortcutManager: ObservableObject {
     // MARK: - App-internal Key Event Matching (local monitor only)
     // Global hotkeys are handled by GlobalHotKeyManager via Carbon Event Hot Key API.
     
-    func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let currentModifiers = UserShortcut.ShortcutModifiers(nsFlags: event.modifierFlags)
-        
-        // We handle some keys only if not editing text
+    func handleKeyEvent(_ event: NSEvent, lyricsVisible: Bool = false) -> Bool {
         let editingText = NSApp.keyWindow?.firstResponder is NSText
-            || NSApp.keyWindow?.firstResponder is NSTextView
-        
-        // Match against registered app shortcuts only
-        for (action, shortcut) in appShortcuts where !shortcut.key.isEmpty {
-            if editingText {
-                if shortcut.modifiers.isEmpty || (!shortcut.modifiers.contains(.command) && !shortcut.modifiers.contains(.control)) {
-                    continue
-                }
-            }
-            
-            if event.charactersIgnoringModifiers == shortcut.key && currentModifiers == shortcut.modifiers {
-                executeAction(action)
-                return true
-            }
-        }
-        
-        return false
+        guard let action = matchingAction(for: event, editingText: editingText, lyricsVisible: lyricsVisible)
+        else { return false }
+        executeAction(action)
+        return true
     }
-    
+
+    func matchingAction(for event: NSEvent, editingText: Bool, lyricsVisible: Bool) -> ShortcutAction? {
+        guard let key = event.charactersIgnoringModifiers, !key.isEmpty else { return nil }
+        let modifiers = UserShortcut.ShortcutModifiers(nsFlags: event.modifierFlags)
+        if editingText && modifiers.intersection([.command, .control]).isEmpty { return nil }
+
+        // Older saved dictionaries lack new actions. Resolve defaults without
+        // overriding explicit clears, and give existing bindings precedence.
+        for action in ShortcutAction.allCases {
+            if action.changesLyricsSize && (!lyricsVisible || editingText) { continue }
+            let binding = shortcut(for: action, isGlobal: false)
+            if binding.key == key && binding.modifiers == modifiers { return action }
+        }
+        // The + key also produces = on many keyboards. Only alias the default.
+        if lyricsVisible, !editingText, key == "=" || key == "+",
+           modifiers == .command || modifiers == [.command, .shift],
+           shortcut(for: .increaseLyricsSize, isGlobal: false) == ShortcutAction.increaseLyricsSize.defaultShortcut {
+            return .increaseLyricsSize
+        }
+        return nil
+    }
+
     func executeAction(_ action: ShortcutAction) {
         Task { @MainActor in
             let player = PlayerService.shared
@@ -316,6 +334,12 @@ final class ShortcutManager: ObservableObject {
                 player.volume = min(player.volume + 0.1, 1.0)
             case .volumeDown:
                 player.volume = max(player.volume - 0.1, 0.0)
+            case .increaseLyricsSize:
+                SettingsManager.shared.stepLyricsFontScale(by: 1)
+            case .decreaseLyricsSize:
+                SettingsManager.shared.stepLyricsFontScale(by: -1)
+            case .resetLyricsSize:
+                SettingsManager.shared.lyricsFontScale = 1
             }
         }
     }

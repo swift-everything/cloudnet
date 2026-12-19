@@ -43,12 +43,18 @@ final class CollectionsViewController: NSViewController {
         picker.action = #selector(tabChanged)
         picker.translatesAutoresizingMaskIntoConstraints = false
         picker.setAccessibilityIdentifier("collectionsTabs")
+        let heading = MusicPageTypography.heading(title ?? "")
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(heading)
         header.addSubview(picker)
         NSLayoutConstraint.activate([
             picker.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: Theme.Layout.contentInset),
-            picker.topAnchor.constraint(equalTo: header.topAnchor, constant: 12),
+            heading.topAnchor.constraint(equalTo: header.topAnchor, constant: Theme.Layout.pageTopPadding),
+            heading.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            heading.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            picker.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
         ])
-        layout.headerReferenceSize = NSSize(width: 1, height: 12 + 24 + 20)
+        layout.headerReferenceSize = NSSize(width: 1, height: Theme.Layout.pageTopPadding + heading.fittingSize.height + 14 + picker.intrinsicContentSize.height + 20)
         layout.footerReferenceSize = NSSize(width: 1, height: 20 + PageMetrics.playerClearance)
 
         collectionView.register(CenteredCoverCardItem.self, forItemWithIdentifier: CenteredCoverCardItem.identifier)
@@ -102,7 +108,8 @@ final class CollectionsViewController: NSViewController {
     @objc private func tabChanged() {
         tab = Tab(rawValue: picker.selectedSegment) ?? .albums
         render()
-        scrollView.contentView.scroll(to: .zero)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     private func render() {

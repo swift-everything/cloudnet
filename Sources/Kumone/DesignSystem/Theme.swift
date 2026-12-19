@@ -38,7 +38,9 @@ enum Theme {
         /// Row height for a shelf of artist cards: circular artwork, one name.
         static let artistShelfHeight: CGFloat = 196
         static let shelfTitleLineLimit = 2
-        static let pageTopPadding: CGFloat = contentInset - 8
+        /// Matches the sidebar's first row capsule top offset (`6 + (38 - 32) / 2 = 9`)
+        /// so every page's content aligns horizontally with the top sidebar button.
+        static let pageTopPadding: CGFloat = 9
         #endif
         static let sidebarWidth: CGFloat = 220
         static let playerBarHeight: CGFloat = 56

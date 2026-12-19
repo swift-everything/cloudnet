@@ -9,7 +9,7 @@ import Combine
 
 final class DownloadedMusicViewController: NSViewController {
     private let model: DownloadedMusicModel
-    private let list = TrackListController(style: .full)
+    private let list = TrackListController(style: .full, rowLayout: .compactLibrary)
     private let headerStack = PageStack(spacing: 16)
     private var stateKey: String?
     private var shownTracks: [Track] = []
@@ -72,7 +72,7 @@ final class DownloadedMusicViewController: NSViewController {
         removeButton.contentTintColor = .systemRed
         removeButton.action = #selector(removeSelection)
         removeButton.setAccessibilityIdentifier("remove-selected-downloads")
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 12, left: 0, bottom: 16, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 16, right: 0))
         model.onChange = { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }
         model.start()
         refresh()
@@ -112,7 +112,7 @@ final class DownloadedMusicViewController: NSViewController {
         let key = "\(model.isSelecting):\(state)"
         guard key != stateKey else { return }
         stateKey = key
-        var views: [NSView] = [model.isSelecting ? selectionRow() : actionRow()]
+        var views: [NSView] = [MusicPageTypography.heading(model.title), model.isSelecting ? selectionRow() : actionRow()]
         switch state {
         case "loading": views.append(SpinnerRow(verticalPadding: 140, large: true))
         case "empty":
@@ -171,7 +171,7 @@ final class SurfaceView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        layer?.backgroundColor = NSColor.clear.cgColor
     }
 }
 
@@ -224,7 +224,7 @@ final class DownloadTasksViewController: NSViewController, NSTableViewDataSource
         view.addSubview(scrollView)
         view.addSubview(emptyView)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            header.topAnchor.constraint(equalTo: view.topAnchor, constant: 40 + Theme.Layout.pageTopPadding),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Theme.Layout.contentInset),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Layout.contentInset),
             scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
@@ -405,7 +405,9 @@ private final class DownloadTaskRowView: NSTableCellView, HoverSyncing {
         hoverArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) { setHovering(true) }
+    override func mouseEntered(with event: NSEvent) {
+        setHovering(HoverSync.containsHit(self, at: event.locationInWindow))
+    }
     override func mouseExited(with event: NSEvent) { setHovering(false) }
 
     func syncHover(chain: Set<ObjectIdentifier>, point: NSPoint?) {

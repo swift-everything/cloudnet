@@ -8,9 +8,11 @@ permissions:
   contents: write
 
 env:
-  APP_NAME: Kumone
+  APP_NAME: cloudnet
+  IOS_APP_NAME: Kumone
   SPARKLE_VERSION: "2.9.5"
-  SIGN_IDENTITY: "Developer ID Application: MOE AI LLC (NCFNX3LJ83)"
+  SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+  SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
 
 jobs:
   macos:
@@ -21,6 +23,11 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
+      - name: Check distribution settings
+        run: |
+          : "${SIGN_IDENTITY:?Configure MACOS_SIGN_IDENTITY}"
+          : "${SPARKLE_PUBLIC_ED_KEY:?Configure SPARKLE_PUBLIC_ED_KEY}"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # full history: build number = commit count
@@ -80,8 +87,8 @@ jobs:
       - name: Preserve crash symbols
         uses: actions/upload-artifact@v6
         with:
-          name: Kumone-${{ env.VERSION }}-dSYM
-          path: .build/app/Kumone.app.dSYM
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-dSYM
+          path: .build/app/${{ env.APP_NAME }}.app.dSYM
           if-no-files-found: error
 
       - name: Codesign (Developer ID, hardened runtime)
@@ -173,13 +180,13 @@ jobs:
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/KumoneIOS.app"
           mkdir -p "$RUNNER_TEMP/payload/Payload"
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$APP_NAME-iOS-$VERSION.ipa" Payload)
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$IOS_APP_NAME-iOS-$VERSION.ipa" Payload)
           ls -la dist/
 
       - uses: actions/upload-artifact@v6
         with:
           name: ios-dist
-          path: dist/${{ env.APP_NAME }}-iOS-${{ env.VERSION }}.ipa
+          path: dist/${{ env.IOS_APP_NAME }}-iOS-${{ env.VERSION }}.ipa
           if-no-files-found: error
 
   publish:
@@ -206,7 +213,7 @@ jobs:
       - name: Generate AltStore source
         run: |
           bash Scripts/altstore-source.sh "$VERSION" \
-            "dist/$APP_NAME-iOS-$VERSION.ipa" "$RUNNER_TEMP/notes.md" \
+            "dist/$IOS_APP_NAME-iOS-$VERSION.ipa" "$RUNNER_TEMP/notes.md" \
             > dist/altstore.json
           cat dist/altstore.json
 
@@ -218,30 +225,6 @@ jobs:
             --title "$APP_NAME $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "dist/$APP_NAME-$VERSION.zip" \
-            "dist/$APP_NAME-iOS-$VERSION.ipa" \
+            "dist/$IOS_APP_NAME-iOS-$VERSION.ipa" \
             dist/appcast.xml \
             dist/altstore.json
-
-      - name: Bump Homebrew cask
-        # Best-effort: a missing GH_HOMEBREW_TOKEN (or a brew failure) must not
-        # fail the release — the app/IPA/appcast are already published above.
-        continue-on-error: true
-        env:
-          HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.GH_HOMEBREW_TOKEN || secrets.HOMEBREW_GITHUB_API_TOKEN || secrets.GH_TOKEN || secrets.PAT }}
-        run: |
-          SHA="$(shasum -a 256 "dist/$APP_NAME-$VERSION.zip" | awk '{print $1}')"
-          git config --global user.email "41898282+github-actions@users.noreply.github.com"
-          git config --global user.name "github-actions"
-          brew update
-          brew tap owo-network/brew
-          # Homebrew 5+ refuses to load casks from a third-party tap it has
-          # not been told to trust, which silently failed the bump (the step
-          # is best-effort) and left the cask at 0.3.0 for several releases.
-          brew trust owo-network/brew
-          brew bump-cask-pr \
-            --version="$VERSION" \
-            --sha256="$SHA" \
-            --no-browse \
-            --no-audit \
-            owo-network/brew/kumone
-

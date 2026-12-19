@@ -6,21 +6,22 @@ import Combine
 /// the results (综合: six songs and shelves of artists, albums and
 /// playlists; the other tabs: the full list or a grid). Without one (the
 /// sidebar's 搜索): search history, the 热搜 list unless hidden in Settings
-/// (#101), and the prompt. The toolbar's search field submits queries here.
+/// (#101).
 @MainActor
 final class SearchViewController: NSViewController, NSCollectionViewDelegate, StackPageRevealing {
     private enum Section: Hashable {
-        case tabs, songs, artists, albums, playlists, radios, state, history, hot, prompt
+        case tabs, best, songs, artists, albums, playlists, radios, state, history, hot
     }
 
     private enum Item: Hashable {
         case tabs
+        case best(Int)
         case songs
         case artist(Int)
         case album(Int)
         case playlist(Int)
         case radio(Int)
-        case loading, empty, prompt, history
+        case loading, empty, history
         case hot(Int)
     }
 
@@ -36,7 +37,7 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
     private let history = SearchHistoryStore.shared
     private let hotSearches = HotSearchStore.shared
     private var bag = CancellableBag()
-    private var loadTask: Task<Void, Never>?
+    private var loads: [SearchViewModel.Tab: Task<Void, Never>] = [:]
 
     private let scrollView = NSScrollView()
     private let collectionView = ShelfCollectionView()
@@ -49,21 +50,39 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
     private var playlistsByID: [Int: PlaylistSummary] = [:]
     private var radiosByID: [Int: PodcastRadio] = [:]
     private var lastLayoutWidth: CGFloat = 0
-    /// The 单曲 tab: the shared track list, with the picker as its header.
+    /// The 单曲 tab: the shared track list.
     private var songList: TrackListController?
-    private let songListTabs = SearchTabsBar()
-    private let songListSpinner = NSProgressIndicator()
+    private let songRows = TrackRowsSkeleton()
+    private let noSongs = PageStateView(icon: "magnifyingglass", title: String(localized: "没有找到相关结果"))
+
+    // Keep the same field editor alive across collection/table changes. The
+    // field moves with the document and only categories pin on long results.
+    private let searchHeader = FlippedPassthroughView()
+    private let pinnedBackground = SearchHeaderBackground()
+    private var lastClearance: CGFloat = 0
+    var searchClearance: CGFloat { hasQuery ? 104 : 55 }
+    private let searchField = CapsuleSearchField(width: 320)
+    private lazy var suggestions = SearchSuggestionsController(field: searchField)
+    private let categoryPicker = GlassSegmentedControl(
+        titles: SearchViewModel.Tab.allCases.map(\.title),
+        controlSize: {
+            if #available(macOS 26.0, *) { return .extraLarge }
+            return .large
+        }()
+    )
+    private var didAutoFocusOnAppear = false
 
     init(query: String) {
         model = SearchViewModel(query: query)
         super.init(nibName: nil, bundle: nil)
+        searchField.stringValue = query
         title = query.isEmpty ? String(localized: "搜索") : String(localized: "搜索：\(query)")
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit { loadTask?.cancel() }
+    deinit { loads.values.forEach { $0.cancel() } }
 
     private var hasQuery: Bool { !model.trimmedQuery.isEmpty }
 
@@ -94,7 +113,30 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: clearance, right: 0)
         scrollView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: -clearance, right: 0)
         root.addPinned(scrollView)
+
+        searchHeader.wantsLayer = true
+        searchHeader.layer?.masksToBounds = true
+        pinnedBackground.blendingMode = .withinWindow
+        pinnedBackground.material = .headerView
+        pinnedBackground.state = .active
+        pinnedBackground.isHidden = true
+        root.addSubview(pinnedBackground)
+        searchHeader.onScroll = { [weak self] event in self?.activeScroll.scrollWheel(with: event) }
+        pinnedBackground.onScroll = searchHeader.onScroll
+        searchHeader.addSubview(searchField)
+        categoryPicker.target = self
+        categoryPicker.action = #selector(categoryChanged)
+        categoryPicker.setAccessibilityIdentifier("searchTabs")
+        searchHeader.addSubview(categoryPicker)
+        root.addSubview(searchHeader)
+
+        let submit: (String) -> Void = { [weak self] text in self?.performSearch(text) }
+        searchField.onSubmit = submit
+        suggestions.onSearch = submit
+        searchField.onClear = { [weak self] in self?.clearQuery() }
+
         view = root
+        watchScrolling(scrollView)
         configureDataSource()
     }
 
@@ -102,13 +144,15 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         super.viewDidLoad()
         coalescedChanges(of: model, history, hotSearches) { [weak self] in PageTransition.whenIdle(self) { self?.applySnapshot() } }
             .store(in: &bag)
+        settings.$listDensity.dropFirst().receive(on: RunLoop.main).sinkOnMain { [weak self] _ in
+            self?.collectionView.collectionViewLayout?.invalidateLayout()
+        }.store(in: &bag)
         model.$tab.dropFirst().removeDuplicates()
             .sinkOnMain { [weak self] tab in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    // Another tab starts at its top, under the picker.
-                    self.scrollView.contentView.scroll(to: .zero)
-                    self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+                    self.categoryPicker.selectedSegment = tab.rawValue
+                    self.scrollResultsToTop()
                     self.load(tab)
                 }
             }
@@ -131,11 +175,13 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
 
     #if DEBUG
     static weak var debugCurrent: SearchViewController?
+    var debugSuggestions: SearchSuggestionsController { suggestions }
     func debugSelect(tab: Int) { SearchViewModel.Tab(rawValue: tab).map { model.tab = $0 } }
     func debugScroll(to y: CGFloat) {
-        let maxY = max(0, collectionView.frame.height - scrollView.contentView.bounds.height)
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(y, maxY)))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let scroll = activeScroll
+        let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(y, maxY)))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
     #endif
 
@@ -144,16 +190,92 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         #if DEBUG
         Self.debugCurrent = self
         #endif
+        if !hasQuery, settings.showHotSearch, hotSearches.items.isEmpty {
+            Task { await hotSearches.loadIfNeeded() }
+        }
+        if !didAutoFocusOnAppear {
+            didAutoFocusOnAppear = true
+            if !hasQuery {
+                DispatchQueue.main.async { [weak self] in self?.focusSearchField() }
+            }
+        }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        suggestions.dismiss()
+    }
+
+    func focusSearchField() {
+        if isViewLoaded {
+            scrollResultsToTop()
+            layoutSearchHeader()
+        }
+        searchField.focus()
+    }
+
+    @objc private func categoryChanged() {
+        guard let tab = SearchViewModel.Tab(rawValue: categoryPicker.selectedSegment) else { return }
+        model.tab = tab
+    }
+
+    private func scrollResultsToTop() {
+        let topY = -scrollView.contentInsets.top
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: topY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        songList?.scrollToTop()
+    }
+
+    func performSearch(_ rawText: String) {
+        suggestions.syncExternalText(rawText)
+        SearchSubmission.submit(rawText) { [weak self] query in
+            guard let self else { return }
+            self.suggestions.syncExternalText(query)
+            self.searchField.stringValue = query
+            self.searchField.resignFocus()
+            self.title = query.isEmpty ? String(localized: "搜索") : String(localized: "搜索：\(query)")
+            let queryChanged = query != self.model.query
+            if queryChanged {
+                self.cancelLoads()
+                self.model.setQuery(query)
+            }
+            self.scrollResultsToTop()
+            self.applySnapshot()
+            self.view.needsLayout = true
+            if self.hasQuery,
+               queryChanged || (!self.model.loadedTabs.contains(self.model.tab) && !self.model.isLoading) {
+                self.load(self.model.tab)
+            }
+        }
+    }
+
+    private func clearQuery() {
+        guard hasQuery else { return }
+        cancelLoads()
+        suggestions.syncExternalText("")
+        model.setQuery("")
+        title = String(localized: "搜索")
+        scrollResultsToTop()
+        applySnapshot()
+        view.needsLayout = true
+        if settings.showHotSearch {
+            Task { await hotSearches.loadIfNeeded() }
+        }
     }
 
     func pageWillReveal() {
         #if DEBUG
         Self.debugCurrent = self
         #endif
+        if !hasQuery, settings.showHotSearch, hotSearches.items.isEmpty {
+            Task { await hotSearches.loadIfNeeded() }
+        }
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        layoutSearchHeader()
+        suggestions.repositionIfVisible()
         let width = scrollView.contentSize.width
         if abs(width - lastLayoutWidth) > 0.5 {
             lastLayoutWidth = width
@@ -161,9 +283,72 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         }
     }
 
+    private func watchScrolling(_ scroll: NSScrollView) {
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: scroll.contentView)
+            .sinkOnMain { [weak self, weak scroll] _ in
+                guard let self, let scroll, scroll === self.activeScroll else { return }
+                self.layoutSearchHeader()
+                let clip = scroll.contentView
+                if scroll === self.scrollView, clip.bounds.minY > 0,
+                   (scroll.documentView?.bounds.height ?? 0) - clip.bounds.maxY < 400 {
+                    self.loadMore()
+                }
+                if self.searchField.isHidden {
+                    if self.searchField.hasFocus { self.searchField.resignFocus() }
+                    self.suggestions.dismiss()
+                } else {
+                    self.suggestions.repositionIfVisible()
+                }
+            }
+            .store(in: &bag)
+    }
+
+    private var activeScroll: NSScrollView {
+        if hasQuery, model.tab == .songs, let songList { return songList.scrollView }
+        return scrollView
+    }
+
+    private func layoutSearchHeader() {
+        let band = view.window.map { max(0, $0.frame.height - $0.contentLayoutRect.height) } ?? 40
+        let scroll = activeScroll
+        let offset = max(0, scroll.contentView.bounds.minY + scroll.contentInsets.top)
+        let width = view.bounds.width
+        let inner = max(0, width - 2 * Layout.inset)
+        let top = Theme.Layout.pageTopPadding
+        let fieldY = top - offset
+        let pinned = hasQuery && fieldY + 36 <= 0
+        let tabsY = max(top, fieldY + 53)
+        let height = hasQuery ? tabsY + 42 : max(0, fieldY + 39)
+        // The root is non-flipped. Its child uses top-left coordinates.
+        searchHeader.frame = NSRect(x: 0, y: view.bounds.height - band - height, width: width, height: height)
+        searchField.frame = NSRect(x: Layout.inset, y: fieldY, width: inner, height: 36)
+        searchField.isHidden = fieldY + 36 <= 0
+        categoryPicker.isHidden = !hasQuery
+        // Extend the pin through the title band so scrolling rows cannot
+        // appear again between the tabs and the top edge of the window.
+        pinnedBackground.frame = NSRect(x: 0, y: searchHeader.frame.minY, width: width, height: height + band)
+        pinnedBackground.isHidden = !pinned
+        if hasQuery {
+            let size = categoryPicker.intrinsicContentSize
+            categoryPicker.frame = NSRect(x: Layout.inset, y: tabsY, width: min(inner, size.width), height: size.height)
+        }
+    }
+
+    private func loadMore() {
+        let tab = model.tab
+        guard tab != .all else { return }
+        Task { [weak model] in await model?.loadNextPage(tab) }
+    }
+
     private func load(_ tab: SearchViewModel.Tab) {
-        loadTask?.cancel()
-        loadTask = Task { [weak self] in await self?.model.load(tab: tab) }
+        guard !model.loadingTabs.contains(tab), !model.loadedTabs.contains(tab) else { return }
+        loads[tab] = Task { [weak model] in await model?.load(tab: tab) }
+    }
+
+    private func cancelLoads() {
+        loads.values.forEach { $0.cancel() }
+        loads.removeAll()
     }
 
     // MARK: Data source
@@ -187,6 +372,10 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         case .tabs:
             let cell = collectionView.makeItem(withIdentifier: SearchTabsItem.identifier, for: indexPath) as? SearchTabsItem
             cell?.configure(selected: model.tab) { [weak self] tab in self?.model.tab = tab }
+            return cell
+        case .best:
+            let cell = collectionView.makeItem(withIdentifier: SearchSongsItem.identifier, for: indexPath) as? SearchSongsItem
+            cell?.configure(songs: model.bestSong.map { [$0] } ?? [], queue: model.songs)
             return cell
         case .songs:
             let cell = collectionView.makeItem(withIdentifier: SearchSongsItem.identifier, for: indexPath) as? SearchSongsItem
@@ -213,23 +402,23 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
             var model = CoverCardModel.radio(radio, idPrefix: "search-radio")
             model.play = nil
             return coverItem(collectionView, indexPath: indexPath, card: model)
-        case .loading, .empty, .prompt:
+        case .loading, .empty:
             let cell = collectionView.makeItem(withIdentifier: SearchStateItem.identifier, for: indexPath) as? SearchStateItem
-            cell?.configure(item == .loading ? .loading : item == .empty ? .empty : .prompt)
+            cell?.configure(item == .loading ? .loading : .empty, tab: model.tab)
             return cell
         case .history:
             let cell = collectionView.makeItem(withIdentifier: SearchHistoryItem.identifier,
                                                for: indexPath) as? SearchHistoryItem
-            cell?.configure(queries: history.queries, onSelect: { query in
-                SearchSubmission.submit(query) { AppRouter.shared.open(.search($0)) }
+            cell?.configure(queries: history.queries, onSelect: { [weak self] query in
+                self?.performSearch(query)
             }, onRemove: { [weak self] query in self?.history.remove(query) })
             return cell
         case .hot(let rank):
             let cell = collectionView.makeItem(withIdentifier: HotSearchItemView.identifier,
                                                for: indexPath) as? HotSearchItemView
             if let entry = hotSearches.items[safe: rank] {
-                cell?.configure(rank: rank + 1, entry: entry) {
-                    SearchSubmission.submit(entry.word) { AppRouter.shared.open(.search($0)) }
+                cell?.configure(rank: rank + 1, entry: entry) { [weak self] in
+                    self?.performSearch(entry.word)
                 }
             }
             return cell
@@ -254,6 +443,8 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
     private func configureHeader(_ header: SearchSectionHeaderView?, section: Section?) {
         guard let header, let section else { return }
         switch section {
+        case .best:
+            header.configure(title: String(localized: "最佳匹配"), onPress: nil)
         case .songs:
             header.configure(title: String(localized: "单曲")) { [weak self] in self?.model.tab = .songs }
         case .artists:
@@ -281,37 +472,47 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
 
     private func updateSongList() {
         let showsList = hasQuery && model.tab == .songs
+        let wasShowingList = (songList?.view.isHidden == false)
         if showsList {
             let list = songList ?? makeSongList()
             list.view.isHidden = false
             scrollView.isHidden = true
-            songListTabs.configure(selected: .songs) { [weak self] tab in self?.model.tab = tab }
-            let loading = model.isLoading && model.songs.isEmpty
-            if loading { songListSpinner.startAnimation(nil) } else { songListSpinner.stopAnimation(nil) }
-            list.setFooter(loading ? songListSpinner : nil, insets: NSEdgeInsets(top: 120, left: 0, bottom: 0, right: 0))
+            let loading = model.loadingTabs.contains(.songs) || model.loadingTabs.contains(.all)
+            let placeholder: NSView? = model.songs.isEmpty ? (loading ? songRows : noSongs) : nil
+            list.setFooter(placeholder, insets: NSEdgeInsets(top: 8, left: Layout.inset, bottom: 0, right: Layout.inset))
             list.setTracks(model.songs)
         } else {
             songList?.view.isHidden = true
             scrollView.isHidden = false
+        }
+        if showsList != wasShowingList {
+            view.superview?.superview?.needsLayout = true
+            NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: view)
         }
     }
 
     private func makeSongList() -> TrackListController {
         let list = TrackListController(style: .full)
         list.source = .none
-        list.setHeader(songListTabs, insets: NSEdgeInsets(top: 12, left: Layout.inset, bottom: 20, right: Layout.inset))
-        songListSpinner.style = .spinning
-        songListSpinner.isDisplayedWhenStopped = false
+        list.onNearEnd = { [weak self] in self?.loadMore() }
         addChild(list)
         list.view.frame = view.bounds
         list.view.autoresizingMask = [.width, .height]
-        view.addSubview(list.view)
+        // Both result views must scroll behind the pinned tabs and their material.
+        view.addSubview(list.view, positioned: .below, relativeTo: pinnedBackground)
+        watchScrolling(list.scrollView)
         songList = list
         return list
     }
 
     private func applySnapshot() {
         updateSongList()
+        if lastClearance != searchClearance {
+            lastClearance = searchClearance
+            NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: view)
+            scrollResultsToTop()
+        }
+        layoutSearchHeader()
         // While the 单曲 list stands in, the collection keeps its last state:
         // re-solving it hidden (one 36pt section) hung the compositional solver.
         if hasQuery && model.tab == .songs { return }
@@ -320,9 +521,10 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         // solver into an endless loop; start such a reload from the top.
         let clip = scrollView.contentView
         if clip.bounds.minY > max(0, collectionView.frame.height - clip.bounds.height) + 1 {
-            clip.scroll(to: .zero)
+            clip.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
             scrollView.reflectScrolledClipView(clip)
         }
+        categoryPicker.selectedSegment = model.tab.rawValue
         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
         let tab = model.tab
         artistsByID = Dictionary(model.artists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -336,15 +538,19 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         }
 
         if hasQuery {
-            snapshot.appendSections([.tabs])
-            snapshot.appendItems([.tabs], toSection: .tabs)
-            if model.isLoading && model.isEmpty(tab) {
+            if model.isEmpty(tab) {
+                let loading = model.loadingTabs.contains(tab) || model.loadingTabs.contains(.all)
                 snapshot.appendSections([.state])
-                snapshot.appendItems([.loading], toSection: .state)
+                snapshot.appendItems([loading ? .loading : .empty], toSection: .state)
             } else {
                 switch tab {
                 case .all:
-                    shownSongs = Array(model.songs.prefix(6))
+                    let best = model.bestSong
+                    if let best {
+                        snapshot.appendSections([.best])
+                        snapshot.appendItems([.best(best.id)], toSection: .best)
+                    }
+                    shownSongs = Array(model.songs.filter { $0.id != best?.id }.prefix(5))
                     if !shownSongs.isEmpty {
                         snapshot.appendSections([.songs])
                         snapshot.appendItems([.songs], toSection: .songs)
@@ -369,11 +575,6 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
                         snapshot.appendSections([.radios])
                         snapshot.appendItems(radios, toSection: .radios)
                     }
-                    // The SwiftUI page called 综合 empty without songs or artists.
-                    if model.songs.isEmpty && model.artists.isEmpty && !model.isLoading {
-                        snapshot.appendSections([.state])
-                        snapshot.appendItems([.empty], toSection: .state)
-                    }
                 case .songs:
                     // Shown by `songList`.
                     break
@@ -389,10 +590,6 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
                 case .radios:
                     snapshot.appendSections([.radios])
                     snapshot.appendItems(unique(model.radios, id: \.id).map(Item.radio), toSection: .radios)
-                    if model.radios.isEmpty && !model.isLoading {
-                        snapshot.appendSections([.state])
-                        snapshot.appendItems([.empty], toSection: .state)
-                    }
                 }
             }
         } else {
@@ -400,18 +597,24 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
                 snapshot.appendSections([.history])
                 snapshot.appendItems([.history], toSection: .history)
             }
-            if settings.showHotSearch, !hotSearches.items.isEmpty {
-                snapshot.appendSections([.hot])
-                snapshot.appendItems(hotSearches.items.indices.map(Item.hot), toSection: .hot)
+            if settings.showHotSearch {
+                if !hotSearches.items.isEmpty {
+                    snapshot.appendSections([.hot])
+                    snapshot.appendItems(hotSearches.items.indices.map(Item.hot), toSection: .hot)
+                } else if hotSearches.isLoading {
+                    snapshot.appendSections([.state])
+                    snapshot.appendItems([.loading], toSection: .state)
+                }
             }
-            snapshot.appendSections([.prompt])
-            snapshot.appendItems([.prompt], toSection: .prompt)
         }
 
         let sectionsChanged = snapshot.sectionIdentifiers != sections
         sections = snapshot.sectionIdentifiers
+        let existing = Set(dataSource.snapshot().itemIdentifiers)
         // Rows are rebuilt from the dictionaries; reconfigure the ones kept.
         snapshot.reloadItems(snapshot.itemIdentifiers.filter {
+            guard existing.contains($0) else { return false }
+            if case .loading = $0 { return true }
             if case .history = $0 { return true }
             if case .tabs = $0 { return true }
             if case .hot = $0 { return true }
@@ -454,9 +657,9 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
         switch section {
         case .tabs:
             return fullWidth(height: 24, insets: .init(top: 12, leading: Layout.inset, bottom: 0, trailing: Layout.inset))
-        case .songs:
+        case .best, .songs:
             // One embedded song list; its rows keep the list's own inset.
-            let section = fullWidth(height: SearchSongsItem.height(rows: shownSongs.count),
+            let section = fullWidth(height: SearchSongsItem.height(rows: section == .best ? 1 : shownSongs.count),
                                     insets: .init(top: 10, leading: 0, bottom: 0, trailing: 0))
             section.boundarySupplementaryItems = [header(extraInset: Layout.inset)]
             return section
@@ -472,9 +675,6 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
                 : grid(minWidth: Theme.Layout.cardSize, width: width, height: { _ in height })
         case .state:
             return fullWidth(height: 300, insets: .init(top: 0, leading: Layout.inset, bottom: 0, trailing: Layout.inset))
-        case .prompt:
-            return fullWidth(height: 60 + 48 + 16 + 20 + 16 + 18,
-                             insets: .init(top: 0, leading: 32, bottom: 0, trailing: 32))
         case .history:
             let height = SearchHistoryItem.height(for: history.queries, width: width - Layout.inset * 2)
             let section = fullWidth(height: height, insets: .init(top: 14, leading: Layout.inset, bottom: 0,
@@ -599,75 +799,83 @@ private final class SearchTabsBar: NSView {
     }
 }
 
-/// The spinner, "没有找到相关结果", or the empty page's prompt.
+private final class SearchCoverSkeleton: FlippedView {
+    private let artist: Bool
+    init(artist: Bool) {
+        self.artist = artist
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        let side: CGFloat = artist ? 140 : Theme.Layout.cardSize
+        let columns = max(1, Int((bounds.width + 20) / (side + 20)))
+        let step = min(side + 60, floor((bounds.width + 20) / CGFloat(columns)))
+        while subviews.count < 2 * columns {
+            for radius in [artist ? side / 2 : Theme.Radius.standard, 4] {
+                let block = SkeletonBlock(cornerRadius: radius)
+                block.translatesAutoresizingMaskIntoConstraints = true
+                addSubview(block)
+            }
+        }
+        while subviews.count > 2 * columns { subviews.last?.removeFromSuperview() }
+        for i in 0..<columns {
+            let x = CGFloat(i) * step
+            subviews[i*2].frame = CGRect(x: x, y: 10, width: side, height: side)
+            subviews[i*2+1].frame = CGRect(x: x + (artist ? side*0.17 : 0), y: side+20,
+                                           width: side*0.66, height: 12)
+        }
+    }
+}
+
 private final class SearchStateItem: NSCollectionViewItem {
-    enum State { case loading, empty, prompt }
+    enum State { case loading, empty }
     static let identifier = NSUserInterfaceItemIdentifier("SearchStateItem")
 
-    private let spinner = NSProgressIndicator()
+    private var placeholder: NSView?
     private let icon = NSImageView()
     private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 13, weight: .bold))
-    private let subtitleLabel = NSTextField.label(font: .systemFont(ofSize: 11), color: .tertiaryLabelColor, lines: 0)
     private let stack = NSStackView()
-    private var stackCenter: NSLayoutConstraint!
-    private var stackTop: NSLayoutConstraint!
 
     override func loadView() {
         let container = NSView()
-        spinner.style = .spinning
-        spinner.controlSize = .regular
-        spinner.isDisplayedWhenStopped = false
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(spinner)
         icon.contentTintColor = .tertiaryLabelColor
         titleLabel.alignment = .center
-        subtitleLabel.alignment = .center
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
-        stack.setViews([icon, titleLabel, subtitleLabel], in: .top)
+        stack.setViews([icon, titleLabel], in: .top)
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
-        stackCenter = stack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-        stackTop = stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 60)
         NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             stack.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor),
-            stackCenter,
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
         view = container
     }
 
-    func configure(_ state: State) {
+    func configure(_ state: State, tab: SearchViewModel.Tab) {
+        placeholder?.removeFromSuperview()
+        placeholder = nil
         switch state {
         case .loading:
             stack.isHidden = true
-            spinner.startAnimation(nil)
+            let skeleton: NSView
+            switch tab {
+            case .artists: skeleton = SearchCoverSkeleton(artist: true)
+            case .albums, .playlists, .radios: skeleton = SearchCoverSkeleton(artist: false)
+            default: skeleton = TrackRowsSkeleton()
+            }
+            skeleton.frame = view.bounds
+            skeleton.autoresizingMask = [.width, .height]
+            view.addSubview(skeleton)
+            placeholder = skeleton
         case .empty:
-            spinner.stopAnimation(nil)
             stack.isHidden = false
-            stack.spacing = 12
             icon.image = NSImage.symbol("magnifyingglass", pointSize: 40)
             titleLabel.stringValue = String(localized: "没有找到相关结果")
-            titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
             titleLabel.textColor = .labelColor
-            subtitleLabel.isHidden = true
-            stackTop.isActive = false
-            stackCenter.isActive = true
-        case .prompt:
-            spinner.stopAnimation(nil)
-            stack.isHidden = false
-            stack.spacing = 16
-            icon.image = NSImage.symbol("magnifyingglass", pointSize: 48, weight: .light)
-            titleLabel.stringValue = String(localized: "探索海量华语流行与经典音乐")
-            titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
-            titleLabel.textColor = .secondaryLabelColor
-            subtitleLabel.stringValue = String(localized: "输入歌曲名称、歌手名或歌单关键字开始搜索")
-            subtitleLabel.isHidden = false
-            stackCenter.isActive = false
-            stackTop.isActive = true
         }
     }
 }
@@ -880,6 +1088,27 @@ private final class ActionBox: NSObject {
     let handler: () -> Void
     init(_ handler: @escaping () -> Void) { self.handler = handler }
     @objc func run() { handler() }
+}
+
+private final class SearchHeaderBackground: NSVisualEffectView {
+    var onScroll: ((NSEvent) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        onScroll?(event)
+    }
+}
+
+private final class FlippedPassthroughView: FlippedView {
+    var onScroll: ((NSEvent) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        onScroll?(event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
 }
 
 #endif

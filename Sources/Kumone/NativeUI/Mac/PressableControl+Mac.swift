@@ -13,6 +13,7 @@ import AppKit
 
 class PressableControl: NSControl, HoverSyncing {
     var onPress: (() -> Void)?
+    var contextMenuProvider: (() -> NSMenu)?
     var onHoverChange: ((Bool) -> Void)?
     var pressScale: CGFloat = 0.9
     var pressedOpacity: CGFloat = 0.7
@@ -57,8 +58,7 @@ class PressableControl: NSControl, HoverSyncing {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isEnabled else { return }
-        setHovering(true)
+        setHovering(isEnabled && HoverSync.containsHit(self, at: event.locationInWindow))
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -84,6 +84,12 @@ class PressableControl: NSControl, HoverSyncing {
 
     /// Override to restyle for hover.
     func hoverDidChange() {}
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let contextMenuProvider else { return super.menu(for: event) }
+        guard isEnabled, !isHiddenOrHasHiddenAncestor else { return nil }
+        return contextMenuProvider()
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }

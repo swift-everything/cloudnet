@@ -13,6 +13,11 @@ final class GlassBackgroundView: NSView {
         case rounded(CGFloat)
     }
 
+    enum GlassStyle {
+        case regular
+        case clear
+    }
+
     var shape: Shape { didSet { needsLayout = true } }
     /// Where content goes; it is drawn on (inside) the glass.
     let contentView = FlippedView()
@@ -24,12 +29,14 @@ final class GlassBackgroundView: NSView {
     ///   - material: The pre-26 fallback material.
     ///   - strokeOpacity: `.primary.opacity(x)` hairline; nil for none.
     ///   - interactive: Liquid Glass reacts to the pointer (macOS 27+ API).
-    init(shape: Shape, material: NSVisualEffectView.Material = .hudWindow,
+    init(shape: Shape, glassStyle: GlassStyle = .regular,
+         material: NSVisualEffectView.Material = .hudWindow,
          strokeOpacity: CGFloat? = nil, interactive: Bool = false) {
         self.shape = shape
         strokeColor = strokeOpacity.map { NSColor.primary($0) }
         if #available(macOS 26.0, *), !Self.forcesMaterialFallback {
             let glass = NSGlassEffectView()
+            glass.style = glassStyle == .clear ? .clear : .regular
             glass.contentView = contentView
             // `effectIsInteractive` is new in the macOS 27 SDK (Swift 6.4);
             // CI's Xcode 26 doesn't know it.

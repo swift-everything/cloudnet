@@ -66,11 +66,13 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     // MARK: App, File, Edit
 
     private func appMenu() -> NSMenu {
-        let menu = NSMenu(title: "Kumone")
-        add(menu, String(localized: "关于 Kumone"),
+        let menu = NSMenu(title: AppVersionInfo.name)
+        add(menu, String(localized: "关于 \(AppVersionInfo.name)"),
             #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
-        let updates = add(menu, String(localized: "检查更新…"), #selector(checkForUpdates), target: self)
-        updates.tag = MenuTag.checkForUpdates
+        if UpdaterManager.isConfigured {
+            let updates = add(menu, String(localized: "检查更新…"), #selector(checkForUpdates), target: self)
+            updates.tag = MenuTag.checkForUpdates
+        }
         menu.addItem(.separator())
         add(menu, String(localized: "设置…"), #selector(AppDelegate.showSettings), ",")
         menu.addItem(.separator())
@@ -80,12 +82,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         NSApp.servicesMenu = servicesMenu
         menu.addItem(services)
         menu.addItem(.separator())
-        add(menu, String(localized: "隐藏 Kumone"), #selector(NSApplication.hide(_:)), "h")
+        add(menu, String(localized: "隐藏 \(AppVersionInfo.name)"), #selector(NSApplication.hide(_:)), "h")
         add(menu, String(localized: "隐藏其他"), #selector(NSApplication.hideOtherApplications(_:)),
             "h", [.command, .option])
         add(menu, String(localized: "全部显示"), #selector(NSApplication.unhideAllApplications(_:)))
         menu.addItem(.separator())
-        add(menu, String(localized: "退出 Kumone"), #selector(NSApplication.terminate(_:)), "q")
+        add(menu, String(localized: "退出 \(AppVersionInfo.name)"), #selector(NSApplication.terminate(_:)), "q")
         return menu
     }
 
@@ -107,7 +109,16 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             "v", [.command, .option, .shift])
         add(menu, String(localized: "删除"), #selector(NSText.delete(_:)))
         add(menu, String(localized: "全选"), #selector(NSText.selectAll(_:)), "a")
+        menu.addItem(.separator())
+        add(menu, String(localized: "搜索…"), #selector(openSearch), "f", target: self)
+            .tag = MenuTag.search
         return menu
+    }
+
+    @objc private func openSearch() {
+        guard let app = AppDelegate.shared, app.mainWindowController?.shell != nil else { return }
+        app.reopenMainWindow()
+        app.mainWindowController?.shell?.focusSearch()
     }
 
     // MARK: View
@@ -230,10 +241,13 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         windowsMenu.addItem(.separator())
         // The main window only ever orders out, which takes it off AppKit's
         // own window list; this entry always brings it back.
-        add(windowsMenu, "Kumone", #selector(showMainWindow), "0", target: self)
+        add(windowsMenu, AppVersionInfo.name, #selector(showMainWindow), "0", target: self)
+        add(windowsMenu, String(localized: "迷你播放器"), #selector(toggleMiniPlayer), "m", [.command, .shift], target: self)
         windowsMenu.addItem(.separator())
         add(windowsMenu, String(localized: "前置全部窗口"), #selector(NSApplication.arrangeInFront(_:)))
     }
+
+    @objc private func toggleMiniPlayer() { MiniPlayerWindow.toggle() }
 
     @objc private func showMainWindow() {
         AppDelegate.shared?.reopenMainWindow()
@@ -261,7 +275,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         switch menuItem.tag {
         case MenuTag.checkForUpdates:
             return UpdaterManager.shared.canCheckForUpdates
-        case MenuTag.sidebar:
+        case MenuTag.sidebar, MenuTag.search:
             return AppDelegate.shared?.mainWindowController?.shell != nil
         case MenuTag.back:
             return AppDelegate.shared?.mainWindowController?.shell?.canGoBack ?? false
@@ -278,6 +292,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         static let back = 5
         static let fullScreen = 6
         static let checkForUpdates = 7
+        static let search = 8
     }
 }
 

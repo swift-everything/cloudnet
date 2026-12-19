@@ -12,13 +12,13 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(path: "../.."),
+        .package(name: "cloudnet", path: "../.."),
     ],
     targets: [
         .target(
             name: "KumoneIOSFeature",
             dependencies: [
-                .product(name: "KumoneCore", package: "kumone"),
+                .product(name: "KumoneCore", package: "cloudnet"),
             ],
             path: "Sources/KumoneIOSFeature"
         ),

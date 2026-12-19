@@ -13,8 +13,8 @@ import AppKit
 final class DetailHeaderView: NSView {
     let cover = ArtworkImageView(cornerRadius: Theme.Radius.large)
     let kickerLabel = NSTextField.label(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
-    let titleLabel = NSTextField.label(font: .systemFont(ofSize: 22, weight: .bold), lines: 2)
-    let metaLabel = NSTextField.label(font: .systemFont(ofSize: 11.5), color: .tertiaryLabelColor)
+    let titleLabel = NSTextField.label(font: .systemFont(ofSize: 25, weight: .bold), lines: 2)
+    let metaLabel = NSTextField.label(font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
     let actionRow = NSStackView()
     private let coverShadow = NSView()
     private let creatorRow = NSStackView()
@@ -33,7 +33,7 @@ final class DetailHeaderView: NSView {
         coverShadow.wantsLayer = true
         coverShadow.shadow = {
             let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.16)
             shadow.shadowBlurRadius = 16
             shadow.shadowOffset = NSSize(width: 0, height: -8)
             return shadow
@@ -98,6 +98,10 @@ final class DetailHeaderView: NSView {
         creatorRow.isHidden = name == nil
         creatorLabel.stringValue = name ?? ""
         creatorAvatar.url = avatarURL
+    }
+
+    func setArtistColor(_ color: NSColor) {
+        artistLink.textColor = color
     }
 
     func setArtist(name: String?, action: (() -> Void)?) {

@@ -13,7 +13,7 @@ final class StorageCapacityBarView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         bar.translatesAutoresizingMaskIntoConstraints = false
-        for (title, color) in [(String(localized: "Kumone"), NSColor.systemRed),
+        for (title, color) in [(AppVersionInfo.name, NSColor.systemRed),
                                (String(localized: "其他已用"), NSColor.systemGray.withAlphaComponent(0.55)),
                                (String(localized: "可用"), NSColor.primary(0.12))] {
             legend.addArrangedSubview(LegendItem(title: title, color: color))

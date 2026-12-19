@@ -11,6 +11,7 @@ import Combine
 @MainActor
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((SidebarItem) -> Void)?
+    var hasGradient = false { didSet { if hasGradient != oldValue { updateVisibleRows() } } }
 
     fileprivate enum Row: Equatable {
         case item(SidebarItem, title: String, icon: String)
@@ -31,6 +32,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let footer = SidebarAccountFooter()
     private var rows: [Row] = []
     private var selection: SidebarItem?
+    private var sidebarStyle: MacSidebarStyle = SettingsManager.shared.macSidebarStyle
     private var bag = CancellableBag()
     private var account: AccountStore { .shared }
 
@@ -74,68 +76,160 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     override func viewDidLoad() {
         super.viewDidLoad()
         reloadRows()
+        applySidebarStyle(SettingsManager.shared.macSidebarStyle)
         coalescedChanges(of: account) { [weak self] in self?.reloadRows() }
             .store(in: &bag)
+        SettingsManager.shared.$macSidebarStyle
+            .sinkDistinctOnMain { [weak self] style in self?.applySidebarStyle(style) }
+            .store(in: &bag)
+        SettingsManager.shared.$hiddenSidebarItems
+            .sinkDistinctOnMain { [weak self] hidden in self?.reloadRows(hiddenItems: hidden) }
+            .store(in: &bag)
+    }
+
+    private func applySidebarStyle(_ style: MacSidebarStyle) {
+        sidebarStyle = style
+        footer.showsDivider = style != .floatingGlass
+        view.needsLayout = true
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
         let bounds = view.bounds
+        // The account row shares the panel's glass. Reserve its space so
+        // playlists cannot scroll underneath the transparent footer.
+        let padding = sidebarStyle == .floatingGlass ? SidebarMetrics.contentInset - SidebarMetrics.glassInset : 0
+        let width = max(0, bounds.width - 2 * padding)
         let footerHeight = footer.fittingSize.height
-        footer.frame = NSRect(x: 0, y: bounds.height - footerHeight, width: bounds.width, height: footerHeight)
-        scrollView.frame = bounds
-        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: footerHeight, right: 0)
+        let listHeight = max(0, bounds.height - padding - footerHeight)
+        footer.frame = NSRect(x: padding, y: listHeight, width: width, height: footerHeight)
+        // Rows own the 10pt inset from the panel edge, including in floating glass.
+        scrollView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: listHeight)
+        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         tableView.sizeLastColumnToFit()
     }
 
+    private weak var selectionSlide: NSView?
+    private weak var slideTarget: SidebarRowView?
+
     func setSelection(_ item: SidebarItem) {
+        let start = selectionSlide?.layer?.presentation()?.frame
+        selectionSlide?.removeFromSuperview()
+        selectionSlide = nil
+        slideTarget?.suspendHighlight(false)
+        slideTarget = nil
+        let old = rows.firstIndex { $0.item == selection && $0.item != nil }
         selection = item
+        updateVisibleRows()
+        guard !MacMotion.reduceMotion, let old, let new = rows.firstIndex(where: { $0.item == item }),
+              old != new, let parent = tableView.enclosingScrollView?.superview,
+              let destination = tableView.rowView(atRow: new, makeIfNecessary: false) as? SidebarRowView,
+              tableView.visibleRect.intersects(tableView.rect(ofRow: old)),
+              tableView.visibleRect.intersects(tableView.rect(ofRow: new)) else { return }
+        let rect: (Int) -> CGRect = { [tableView] index in
+            let bounds = tableView.rect(ofRow: index)
+            return tableView.convert(bounds.insetBy(dx: 10, dy: max(0, (bounds.height - 32) / 2)), to: parent)
+        }
+        let moving = PassthroughView(frame: start ?? rect(old))
+        selectionSlide = moving
+        slideTarget = destination
+        moving.wantsLayer = true
+        moving.layer?.backgroundColor = destination.resolvedCGColor(.systemFill)
+        moving.layer?.cornerRadius = Theme.Radius.standard
+        moving.layer?.cornerCurve = .continuous
+        destination.suspendHighlight(true)
+        parent.addSubview(moving)
+        (destination.view(atColumn: 0) as? SidebarItemCell)?.pulse()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.21
+            context.timingFunction = SidebarMetrics.slideTiming
+            moving.animator().frame = rect(new)
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                moving.removeFromSuperview()
+                guard self?.selectionSlide === moving else { return }
+                self?.selectionSlide = nil
+                self?.slideTarget = nil
+                destination.suspendHighlight(false)
+            }
+        }
+    }
+
+    private func updateVisibleRows() {
         tableView.enumerateAvailableRowViews { rowView, row in
-            (rowView as? SidebarRowView)?.isChosen = rows.indices.contains(row) && rows[row].item == item
+            let chosen = rows.indices.contains(row) && rows[row].item != nil && rows[row].item == selection
+            guard let rowView = rowView as? SidebarRowView else { return }
+            rowView.isChosen = chosen
+            let cell = rowView.view(atColumn: 0)
+            (cell as? SidebarItemCell)?.updateAppearance(isChosen: chosen, hasGradient: hasGradient)
+            (cell as? SidebarPlaylistCell)?.updateAppearance(isChosen: chosen)
         }
     }
 
     // MARK: Rows
 
-    private func makeRows() -> [Row] {
-        var rows: [Row] = [
-            .item(.home, title: String(localized: "推荐"), icon: "house.fill"),
-            .item(.explore, title: String(localized: "精选"), icon: "square.grid.2x2.fill"),
-            .item(.fm, title: String(localized: "漫游"), icon: "wave.3.right.circle.fill"),
-        ]
-        let downloaded = Row.item(.downloaded, title: String(localized: "已下载"), icon: "arrow.down.circle.fill")
-        let podcasts = Row.item(.podcasts, title: String(localized: "播客"), icon: "mic.fill")
-        guard account.hasAuthCookie else {
-            rows += [.header(String(localized: "我的"), showsAdd: false), downloaded, podcasts]
-            return rows
+    private func makeRows(hiddenItems: Set<String>) -> [Row] {
+        func isVisible(_ option: MacSidebarOption) -> Bool {
+            !hiddenItems.contains(option.rawValue)
         }
-        rows += [
-            .header(String(localized: "我的"), showsAdd: false),
-            .item(.likedSongs, title: String(localized: "我喜欢的音乐"), icon: "heart.fill"),
-            downloaded,
-            .item(.daily, title: String(localized: "每日推荐"), icon: "calendar"),
-            .item(.recents, title: String(localized: "最近播放"), icon: "clock.fill"),
-            .item(.collections, title: String(localized: "我的收藏"), icon: "star.fill"),
-            podcasts,
-            .item(.cloud, title: String(localized: "音乐云盘"), icon: "icloud.fill"),
-        ]
+        var rows: [Row] = []
+        if isVisible(.search) {
+            rows.append(.item(.search, title: String(localized: "搜索"), icon: "magnifyingglass"))
+        }
+        rows.append(.item(.home, title: String(localized: "主页"), icon: "house"))
+        if isVisible(.explore) {
+            rows.append(.item(.explore, title: String(localized: "精选"), icon: "square.grid.2x2"))
+        }
+        if isVisible(.fm) {
+            rows.append(.item(.fm, title: String(localized: "私人漫游"), icon: "dot.radiowaves.left.and.right"))
+        }
+        let downloaded = Row.item(.downloaded, title: String(localized: "已下载"), icon: "arrow.down.circle")
+        let podcasts = Row.item(.podcasts, title: String(localized: "播客"), icon: "mic")
+        var mine: [Row] = []
+        if account.hasAuthCookie {
+            if isVisible(.likedSongs) {
+                mine.append(.item(.likedSongs, title: String(localized: "我喜欢的音乐"), icon: "heart"))
+            }
+            if isVisible(.downloaded) { mine.append(downloaded) }
+            if isVisible(.daily) {
+                mine.append(.item(.daily, title: String(localized: "每日推荐"), icon: "calendar"))
+            }
+            if isVisible(.recents) {
+                mine.append(.item(.recents, title: String(localized: "最近播放"), icon: "clock"))
+            }
+            if isVisible(.collections) {
+                mine.append(.item(.collections, title: String(localized: "我的收藏"), icon: "star"))
+            }
+            if isVisible(.podcasts) { mine.append(podcasts) }
+            if isVisible(.cloud) {
+                mine.append(.item(.cloud, title: String(localized: "音乐云盘"), icon: "icloud"))
+            }
+        } else {
+            if isVisible(.downloaded) { mine.append(downloaded) }
+            if isVisible(.podcasts) { mine.append(podcasts) }
+        }
+        if !mine.isEmpty {
+            rows.append(.header(String(localized: "资料库"), showsAdd: false))
+            rows += mine
+        }
+        guard account.hasAuthCookie else { return rows }
         let created = account.createdPlaylists
-        if !created.isEmpty {
+        if !created.isEmpty, isVisible(.createdPlaylists) {
             rows.append(.header(String(localized: "创建的歌单"), showsAdd: true))
             rows += created.map(Row.playlist)
         }
         let subscribed = account.subscribedPlaylists
-        if !subscribed.isEmpty {
+        if !subscribed.isEmpty, isVisible(.subscribedPlaylists) {
             rows.append(.header(String(localized: "收藏的歌单"), showsAdd: false))
             rows += subscribed.map(Row.playlist)
         }
         return rows
     }
 
-    private func reloadRows() {
+    private func reloadRows(hiddenItems: Set<String>? = nil) {
         footer.update(profile: account.profile)
         view.needsLayout = true
-        let next = makeRows()
+        let next = makeRows(hiddenItems: hiddenItems ?? SettingsManager.shared.hiddenSidebarItems)
         guard next != rows else { return }
         rows = next
         tableView.reloadData()
@@ -144,8 +238,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { return 33 }
-        return 32
+        switch rows[row] {
+        case .header: return 38
+        case .playlist: return 35
+        case .item: return 34
+        }
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { false }
@@ -154,22 +251,23 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let rowView = SidebarRowView()
-        rowView.isPlaylist = { if case .playlist = rows[row] { return true }; return false }()
         rowView.isChosen = rows[row].item != nil && rows[row].item == selection
         return rowView
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         switch rows[row] {
-        case .item(_, let title, let icon):
+        case .item(let item, let title, let icon):
             let cell = tableView.makeView(withIdentifier: SidebarItemCell.identifier, owner: nil) as? SidebarItemCell
                 ?? SidebarItemCell()
             cell.configure(title: title, icon: icon)
+            cell.updateAppearance(isChosen: item == selection, hasGradient: hasGradient)
             return cell
         case .playlist(let playlist):
             let cell = tableView.makeView(withIdentifier: SidebarPlaylistCell.identifier, owner: nil) as? SidebarPlaylistCell
                 ?? SidebarPlaylistCell()
             cell.configure(playlist)
+            cell.updateAppearance(isChosen: rows[row].item == selection)
             return cell
         case .header(let title, let showsAdd):
             let cell = SidebarHeaderCell()
@@ -277,18 +375,46 @@ private final class SidebarTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
 }
 
-/// Draws the selection: a rounded `.secondary.opacity(0.22)` fill inset like
-/// the SwiftUI row (list insets + the row's own padding).
-private final class SidebarRowView: NSTableRowView {
-    var isChosen = false { didSet { if isChosen != oldValue { needsDisplay = true } } }
-    var isPlaylist = false
+/// The same translucent system selection over plain and artwork-tinted sidebars.
+final class SidebarRowView: NSTableRowView {
+    private var highlight: PassthroughView?
+    func suspendHighlight(_ value: Bool) { highlight?.isHidden = value }
+    var isChosen = false {
+        didSet {
+            guard isChosen != oldValue else { return }
+            guard isChosen else {
+                highlight?.removeFromSuperview()
+                highlight = nil
+                return
+            }
+            let fill = PassthroughView()
+            fill.wantsLayer = true
+            fill.layer?.cornerCurve = .continuous
+            fill.layer?.cornerRadius = Theme.Radius.standard
+            fill.layer?.borderColor = nil
+            fill.setAccessibilityElement(false)
+            addSubview(fill, positioned: .below, relativeTo: nil)
+            highlight = fill
+            updateHighlightColor()
+            needsLayout = true
+        }
+    }
 
-    override func drawBackground(in dirtyRect: NSRect) {
-        guard isChosen else { return }
-        let height: CGFloat = isPlaylist ? 30 : 26
-        let rect = NSRect(x: 15, y: (bounds.height - height) / 2, width: bounds.width - 15 - 21, height: height)
-        NSColor.secondary(0.22).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: Theme.Radius.standard, yRadius: Theme.Radius.standard).fill()
+    override func layout() {
+        super.layout()
+        guard let highlight else { return }
+        let height = min(32, bounds.height)
+        highlight.frame = NSRect(x: 10, y: floor((bounds.height - height) / 2),
+                                 width: max(0, bounds.width - 20), height: height)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateHighlightColor()
+    }
+
+    private func updateHighlightColor() {
+        highlight?.layer?.backgroundColor = resolvedCGColor(.systemFill)
     }
 
     override func drawSelection(in dirtyRect: NSRect) {}
@@ -297,21 +423,31 @@ private final class SidebarRowView: NSTableRowView {
 
 private final class SidebarItemCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("SidebarItemCell")
+    private static let selectionRed = NSColor.sRGB(red: 0.80, green: 0.08, blue: 0.20)
+    private static let selectionAccent = NSColor.dynamic(
+        light: selectionRed, dark: .sRGB(red: 1, green: 0.57, blue: 0.62)
+    )
+    private static let gradientAccent = NSColor.dynamic(
+        light: .sRGB(red: 0.63, green: 0.045, blue: 0.15),
+        dark: .sRGB(red: 1, green: 0.30, blue: 0.39)
+    )
+    private static let gradientSelectionAccent = NSColor.dynamic(
+        light: selectionRed, dark: .sRGB(red: 1, green: 0.36, blue: 0.44)
+    )
     private let icon = NSImageView()
     private let label = NSTextField.label(font: .systemFont(ofSize: 13))
 
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
-        icon.contentTintColor = NativeTheme.accent
         icon.imageScaling = .scaleNone
         icon.translatesAutoresizingMaskIntoConstraints = false
         addSubview(icon)
         addSubview(label)
         NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 36),
+            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 37),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 52),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 55),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -27),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -320,10 +456,24 @@ private final class SidebarItemCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func pulse() {
+        icon.addSymbolEffect(.bounce, options: .nonRepeating)
+    }
+
     func configure(title: String, icon name: String) {
         label.stringValue = title
-        icon.image = NSImage.symbol(name, pointSize: 13.5, weight: .regular)
+        icon.image = NSImage.symbol(name, pointSize: 16, weight: .regular)
         setAccessibilityLabel(title)
+    }
+
+    func updateAppearance(isChosen: Bool, hasGradient: Bool) {
+        if isChosen {
+            icon.contentTintColor = hasGradient ? Self.gradientSelectionAccent : Self.selectionAccent
+        } else {
+            icon.contentTintColor = hasGradient ? Self.gradientAccent : NativeTheme.accent
+        }
+        label.textColor = isChosen ? .contrast(1) : .labelColor
+        label.font = .systemFont(ofSize: 13, weight: isChosen ? .semibold : .regular)
     }
 }
 
@@ -340,7 +490,7 @@ private final class SidebarPlaylistCell: NSTableCellView {
         addSubview(artwork)
         addSubview(label)
         NSLayoutConstraint.activate([
-            artwork.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 23),
+            artwork.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 26),
             artwork.centerYAnchor.constraint(equalTo: centerYAnchor),
             artwork.widthAnchor.constraint(equalToConstant: 22),
             artwork.heightAnchor.constraint(equalToConstant: 22),
@@ -357,6 +507,11 @@ private final class SidebarPlaylistCell: NSTableCellView {
         label.stringValue = playlist.name
         artwork.url = playlist.coverURL?.resizedImageURL(64)
         setAccessibilityLabel(playlist.name)
+    }
+
+    func updateAppearance(isChosen: Bool) {
+        label.textColor = isChosen ? .contrast(1) : .labelColor
+        label.font = .systemFont(ofSize: 12.5, weight: isChosen ? .semibold : .regular)
     }
 }
 
@@ -377,9 +532,9 @@ private final class SidebarHeaderCell: NSTableCellView {
         addButton.onPress = { [weak self] in self?.onAdd?() }
         addSubview(addButton)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
-            label.centerYAnchor.constraint(equalTo: topAnchor, constant: 22.5),
-            addButton.centerXAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            label.centerYAnchor.constraint(equalTo: topAnchor, constant: 28),
+            addButton.centerXAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             addButton.centerYAnchor.constraint(equalTo: label.centerYAnchor),
         ])
     }
@@ -397,11 +552,14 @@ private final class SidebarHeaderCell: NSTableCellView {
 
 // MARK: - Account footer
 
-/// The material footer: the account chip, or sign-in entries while signed out.
+/// Account controls on the sidebar's own background.
 private final class SidebarAccountFooter: NSView {
     var onLogin: (() -> Void)?
+    var showsDivider: Bool {
+        get { !divider.isHidden }
+        set { divider.isHidden = !newValue }
+    }
 
-    private let material = NSVisualEffectView()
     private let divider = NSBox()
     private let chip = AccountChip()
     private let syncedLogins = SyncedLoginButtonsView()
@@ -410,12 +568,8 @@ private final class SidebarAccountFooter: NSView {
 
     init() {
         super.init(frame: .zero)
-        material.material = .hudWindow
-        material.blendingMode = .withinWindow
-        material.state = .active
-        addSubview(material)
         divider.boxType = .separator
-        divider.alphaValue = 0.35
+        divider.alphaValue = 0.16
         addSubview(divider)
         addSubview(chip)
 
@@ -457,11 +611,10 @@ private final class SidebarAccountFooter: NSView {
 
     override func layout() {
         super.layout()
-        material.frame = bounds
         divider.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
-        chip.frame = NSRect(x: 10, y: 1 + 6, width: bounds.width - 20, height: AccountChip.height)
+        chip.frame = NSRect(x: 10, y: 1 + 6, width: max(0, bounds.width - 20), height: AccountChip.height)
         let synced = syncedLogins.isHidden || profile != nil ? 0 : syncedLogins.fittingSize.height
-        syncedLogins.frame = NSRect(x: 14, y: 1 + 6, width: bounds.width - 28, height: synced)
+        syncedLogins.frame = NSRect(x: 14, y: 1 + 6, width: max(0, bounds.width - 28), height: synced)
         let buttonY = 1 + (synced > 0 ? 6 + synced + 8 : 0)
         loginButton.frame = NSRect(x: 0, y: buttonY, width: bounds.width, height: loginButton.height)
     }
@@ -653,6 +806,11 @@ private final class AccountCardViewController: NSViewController {
         let divider = NSBox()
         divider.boxType = .separator
         divider.alphaValue = 0.4
+        let settingsButton = AccountActionButton(title: String(localized: "设置…"), symbol: "gearshape")
+        settingsButton.onPress = { [weak self] in
+            self?.onDone?()
+            NSApp.sendAction(#selector(AppDelegate.showSettings), to: nil, from: nil)
+        }
         let logout = LogoutButton()
         logout.onPress = { [weak self] in
             Task { @MainActor in
@@ -665,7 +823,10 @@ private final class AccountCardViewController: NSViewController {
             }
         }
 
-        let stack = NSStackView(views: [avatar, texts, divider, logout])
+        let actions = NSStackView(views: [settingsButton, logout])
+        actions.orientation = .vertical
+        actions.spacing = 8
+        let stack = NSStackView(views: [avatar, texts, divider, actions])
         stack.orientation = .vertical
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -673,9 +834,52 @@ private final class AccountCardViewController: NSViewController {
         NSLayoutConstraint.activate([
             stack.widthAnchor.constraint(equalToConstant: 220),
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            logout.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
+            actions.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
+            settingsButton.widthAnchor.constraint(equalTo: actions.widthAnchor),
+            logout.widthAnchor.constraint(equalTo: actions.widthAnchor),
         ])
         view = stack
+    }
+}
+
+/// Neutral pill button inside the account popover (e.g. 设置…).
+private final class AccountActionButton: PressableControl {
+    private let icon = NSImageView()
+    private let label: NSTextField
+
+    init(title: String, symbol: String) {
+        label = NSTextField.label(title, font: .systemFont(ofSize: 12.5, weight: .medium))
+        super.init(frame: .zero)
+        icon.image = NSImage.symbol(symbol, pointSize: 12.5, weight: .medium)
+        icon.contentTintColor = .secondaryLabelColor
+        let row = NSStackView(views: [icon, label])
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        layer?.cornerCurve = .continuous
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalTo: label.heightAnchor, constant: 14),
+        ])
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityLabel(title)
+        updateFill()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+    }
+
+    override func hoverDidChange() { updateFill() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateFill() }
+
+    private func updateFill() {
+        layer?.backgroundColor = resolvedCGColor(.primary(isHovering ? 0.11 : 0.06))
     }
 }
 

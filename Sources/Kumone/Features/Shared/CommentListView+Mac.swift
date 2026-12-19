@@ -135,7 +135,7 @@ final class CommentListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     func scrollToTop() {
-        scrollView.contentView.scroll(to: .zero)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
@@ -163,8 +163,12 @@ final class CommentListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         case .rows(let newRows, let newPending):
             spinner.stopAnimation(nil)
             placeholder.isHidden = true
+            let becameVisible = scrollView.isHidden
             scrollView.isHidden = false
             setRows(newRows, pending: newPending)
+            if becameVisible {
+                NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: scrollView)
+            }
         }
     }
 

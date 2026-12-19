@@ -33,6 +33,16 @@ final class SearchViewModel: ObservableObject {
     @Published private(set) var loadingTabs: Set<Tab> = []
     /// Bumped on every query change so responses to an older query are dropped.
     private var generation = 0
+    private var offsets: [Tab: Int] = [:]
+    private var paging: Set<Tab> = []
+    private static let kinds: [Tab: MusicAPI.SearchType] = [
+        .songs: .songs, .artists: .artists, .albums: .albums, .playlists: .playlists, .radios: .radios
+    ]
+
+    var bestSong: Track? {
+        let exact = songs.first { $0.name.localizedCaseInsensitiveCompare(trimmedQuery) == .orderedSame }
+        return exact ?? songs.first
+    }
     private let client: MusicClient
 
     var isLoading: Bool { !loadingTabs.isEmpty }
@@ -47,6 +57,8 @@ final class SearchViewModel: ObservableObject {
         guard newQuery != query else { return }
         query = newQuery
         generation &+= 1
+        offsets.removeAll()
+        paging.removeAll()
         loadedTabs.removeAll()
         loadingTabs.removeAll()
         songs = []
@@ -70,8 +82,8 @@ final class SearchViewModel: ObservableObject {
 
     func load(tab: Tab) async {
         let trimmed = trimmedQuery
-        guard !trimmed.isEmpty else { return }
-        guard !loadedTabs.contains(tab) else { return }
+        guard !trimmed.isEmpty, !Task.isCancelled else { return }
+        guard !loadedTabs.contains(tab), !loadingTabs.contains(tab) else { return }
         let requestGeneration = generation
         loadedTabs.insert(tab)
         loadingTabs.insert(tab)
@@ -79,47 +91,64 @@ final class SearchViewModel: ObservableObject {
             if generation == requestGeneration { loadingTabs.remove(tab) }
         }
 
-        // A failed request leaves the tab unloaded so submitting again retries
-        // instead of keeping an empty result for this query.
-        switch tab {
-        case .all:
-            async let songsTask = try? MusicAPI.search(trimmed, type: .songs, limit: 12, using: client)
-            async let artistsTask = try? MusicAPI.search(trimmed, type: .artists, limit: 10, using: client)
-            async let albumsTask = try? MusicAPI.search(trimmed, type: .albums, limit: 10, using: client)
-            async let playlistsTask = try? MusicAPI.search(trimmed, type: .playlists, limit: 10, using: client)
-            async let radiosTask = try? MusicAPI.search(trimmed, type: .radios, limit: 10, using: client)
-            let (songResult, artistResult, albumResult, playlistResult, radioResult) =
-                await (songsTask, artistsTask, albumsTask, playlistsTask, radiosTask)
-            guard generation == requestGeneration else { return }
-            // The 综合 tab must not shorten a full tab already loaded.
-            if !loadedTabs.contains(.songs) || songs.isEmpty { songs = songResult?.songs ?? [] }
-            if !loadedTabs.contains(.artists) || artists.isEmpty { artists = artistResult?.artists ?? [] }
-            if !loadedTabs.contains(.albums) || albums.isEmpty { albums = albumResult?.albums ?? [] }
-            if !loadedTabs.contains(.playlists) || playlists.isEmpty { playlists = playlistResult?.playlists ?? [] }
-            if !loadedTabs.contains(.radios) || radios.isEmpty { radios = radioResult?.djRadios ?? [] }
-            if songResult == nil || artistResult == nil || albumResult == nil || playlistResult == nil {
-                loadedTabs.remove(tab)
+        if tab == .all {
+            // Deliver each category independently. Full tabs always win over previews.
+            await withTaskGroup(of: (Tab, MusicAPI.SearchResult?).self) { group in
+                for kind in Tab.allCases where kind != .all {
+                    guard let type = Self.kinds[kind] else { continue }
+                    group.addTask(priority: kind == .songs ? .userInitiated : .medium) { [client] in
+                        let page = try? await MusicAPI.search(trimmed, type: type, limit: kind == .songs ? 12 : 10, using: client)
+                        return (kind, page)
+                    }
+                }
+                for await (kind, result) in group {
+                    guard generation == requestGeneration else { group.cancelAll(); return }
+                    guard let result else { loadedTabs.remove(.all); continue }
+                    if !loadedTabs.contains(kind) || isEmpty(kind) {
+                        apply(result, to: kind, offset: 0, limit: nil)
+                    }
+                }
             }
-        case .songs:
-            let result = try? await MusicAPI.search(trimmed, type: .songs, limit: 100, using: client)
+        } else if let type = Self.kinds[tab] {
+            let limit = tab == .songs ? 100 : 50
+            let result = try? await MusicAPI.search(trimmed, type: type, limit: limit, using: client)
             guard generation == requestGeneration else { return }
-            if let result { songs = result.songs ?? songs } else { loadedTabs.remove(tab) }
-        case .artists:
-            let result = try? await MusicAPI.search(trimmed, type: .artists, limit: 50, using: client)
-            guard generation == requestGeneration else { return }
-            if let result { artists = result.artists ?? artists } else { loadedTabs.remove(tab) }
-        case .albums:
-            let result = try? await MusicAPI.search(trimmed, type: .albums, limit: 50, using: client)
-            guard generation == requestGeneration else { return }
-            if let result { albums = result.albums ?? albums } else { loadedTabs.remove(tab) }
-        case .playlists:
-            let result = try? await MusicAPI.search(trimmed, type: .playlists, limit: 50, using: client)
-            guard generation == requestGeneration else { return }
-            if let result { playlists = result.playlists ?? playlists } else { loadedTabs.remove(tab) }
-        case .radios:
-            let result = try? await MusicAPI.search(trimmed, type: .radios, limit: 50, using: client)
-            guard generation == requestGeneration else { return }
-            if let result { radios = result.djRadios ?? radios } else { loadedTabs.remove(tab) }
+            guard let result else { loadedTabs.remove(tab); return }
+            apply(result, to: tab, offset: 0, limit: limit)
+        }
+    }
+
+    func loadNextPage(_ kind: Tab) async {
+        guard let offset = offsets[kind], let type = Self.kinds[kind],
+              !loadingTabs.contains(kind), paging.insert(kind).inserted else { return }
+        let ticket = generation
+        defer { if generation == ticket { paging.remove(kind) } }
+        let limit = kind == .songs ? 100 : 50
+        guard let page = try? await MusicAPI.search(trimmedQuery, type: type, limit: limit,
+                                                   offset: offset, using: client),
+              generation == ticket, offsets[kind] == offset else { return }
+        apply(page, to: kind, offset: offset, limit: limit)
+    }
+
+    private func apply(_ page: MusicAPI.SearchResult, to kind: Tab, offset: Int, limit: Int?) {
+        func merged<T>(_ old: [T], _ new: [T]?, _ count: Int?, _ id: KeyPath<T, Int>) -> [T] {
+            let base = offset == 0 ? [] : old
+            var ids = Set(base.map { $0[keyPath: id] })
+            let raw = new ?? []
+            let added = raw.filter { ids.insert($0[keyPath: id]).inserted }
+            if let limit {
+                let next = offset + raw.count
+                offsets[kind] = !added.isEmpty && (count.map { next < $0 } ?? (raw.count == limit)) ? next : nil
+            }
+            return base + added
+        }
+        switch kind {
+        case .songs: songs = merged(songs, page.songs, page.songCount, \.id)
+        case .artists: artists = merged(artists, page.artists, page.artistCount, \.id)
+        case .albums: albums = merged(albums, page.albums, page.albumCount, \.id)
+        case .playlists: playlists = merged(playlists, page.playlists, page.playlistCount, \.id)
+        case .radios: radios = merged(radios, page.djRadios, page.djRadiosCount, \.id)
+        case .all: break
         }
     }
 
@@ -190,15 +219,23 @@ final class HotSearchStore: ObservableObject {
     @Published private(set) var isLoading = false
     private var loadedAt: Date?
 
-    /// Loads the list unless a recent one is shown. Failures leave it empty.
+    /// Loads the list unless a recent one is shown, retrying once on transient failure.
     func loadIfNeeded() async {
         if let loadedAt, Date().timeIntervalSince(loadedAt) < 600, !items.isEmpty { return }
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        guard let list = try? await MusicAPI.hotSearches() else { return }
-        items = Array(list.prefix(20))
-        loadedAt = Date()
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled else { return }
+            }
+            if let list = try? await MusicAPI.hotSearches(), !list.isEmpty {
+                items = Array(list.prefix(20))
+                loadedAt = Date()
+                return
+            }
+        }
     }
 }
 

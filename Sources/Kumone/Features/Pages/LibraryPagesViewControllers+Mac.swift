@@ -38,7 +38,7 @@ final class DailySongsViewController: NSViewController {
             self?.model.replace(rejected, with: replacement)
         }
         banner.playAll.onPress = { [weak self] in self?.model.playAll() }
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 16, left: 0, bottom: 20, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 20, right: 0))
         model.onChange = { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }
         // Signing in (from the prompt below) loads the songs.
         AccountStore.shared.$profile.map { $0 != nil }.removeDuplicates().dropFirst()
@@ -172,9 +172,9 @@ private final class DailyBanner: NSView {
 
 final class RecentsViewController: NSViewController, StackPageRevealing {
     private let model = RecentsModel()
-    private let list = TrackListController(style: .compact)
+    private let list = TrackListController(style: .compact, rowLayout: .spaciousLibrary)
     private let headerStack = PageStack(spacing: 16)
-    private let picker = GlassSegmentedControl(titles: RecentsModel.Mode.allCases.map(\.title))
+    private let picker = GlassSegmentedControl(titles: RecentsModel.Mode.allCases.map(\.title), controlSize: .large)
     private let playAll = GradientCapsuleButton(title: String(localized: "播放全部"), symbol: "play.fill", fontSize: 12.5,
                                                 horizontalPadding: 14, verticalPadding: 7, shadowOpacity: 0)
     private var stateKey: String?
@@ -198,7 +198,7 @@ final class RecentsViewController: NSViewController, StackPageRevealing {
         picker.action = #selector(modeChanged)
         picker.translatesAutoresizingMaskIntoConstraints = false
         playAll.onPress = { [weak self] in self?.model.playAll() }
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 12, left: 0, bottom: 16, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 16, right: 0))
         model.onChange = { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }
         refresh()
     }
@@ -229,11 +229,15 @@ final class RecentsViewController: NSViewController, StackPageRevealing {
         stateKey = key
         let row = NSStackView()
         row.setViews([picker], in: .leading)
-        row.setViews([playAll], in: .trailing)
+        let stats = IconButton(symbol: "chart.bar.fill", size: 15, help: String(localized: "听歌统计"))
+        stats.onPress = { [weak self] in self?.presentAsSheet(ListeningReportController()) }
+        row.setViews([stats, playAll], in: .trailing)
         row.edgeInsets = NSEdgeInsets(top: 0, left: Theme.Layout.contentInset, bottom: 0, right: Theme.Layout.contentInset)
-        var views: [NSView] = [row]
+        var views: [NSView] = [MusicPageTypography.heading(title ?? ""), row]
         if model.isLoading {
-            views.append(SpinnerRow(verticalPadding: 140, large: true))
+            let rows = TrackRowsSkeleton()
+            rows.inset = Theme.Layout.contentInset
+            views.append(rows)
         } else if model.records.isEmpty {
             views.append(PageStateView(icon: "clock", title: String(localized: "暂无播放记录")))
         }
@@ -246,7 +250,7 @@ final class RecentsViewController: NSViewController, StackPageRevealing {
 
 final class CloudViewController: NSViewController {
     private let model = CloudLibraryContent()
-    private let list = TrackListController(style: .compact)
+    private let list = TrackListController(style: .compact, rowLayout: .compactLibrary)
     private let headerStack = PageStack(spacing: 16)
     private let sizeLabel = NSTextField.label(font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
     private let playAll = GradientCapsuleButton(title: String(localized: "播放全部"), symbol: "play.fill", fontSize: 12.5,
@@ -276,7 +280,7 @@ final class CloudViewController: NSViewController {
             PlayerService.shared.play(tracks: self.model.tracks, source: .cloud, context: .cloud)
         }
         searchField.onChange = { [weak self] text in self?.model.filter = text }
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 12, left: 0, bottom: 16, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 16, right: 0))
         coalescedChanges(of: model) { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }.store(in: &bag)
         refresh()
         if !model.isComplete { Task { await model.load() } }
@@ -313,7 +317,7 @@ final class CloudViewController: NSViewController {
         row.setViews([playAll, searchField], in: .trailing)
         row.spacing = 8
         row.edgeInsets = NSEdgeInsets(top: 0, left: Theme.Layout.contentInset, bottom: 0, right: Theme.Layout.contentInset)
-        var views: [NSView] = [row]
+        var views: [NSView] = [MusicPageTypography.heading(title ?? ""), row]
         switch key {
         case "loading": views.append(SpinnerRow(verticalPadding: 140, large: true))
         case "empty":

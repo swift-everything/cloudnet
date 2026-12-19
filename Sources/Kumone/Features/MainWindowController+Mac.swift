@@ -20,20 +20,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     var shell: MainShellViewController? { root.shell }
     #if DEBUG
     var debugRoot: MainRootViewController { root }
-    var debugSuggestions: SearchSuggestionsController { suggestions }
+    private lazy var fallbackDebugField = CapsuleSearchField()
+    private lazy var fallbackDebugSuggestions = SearchSuggestionsController(field: fallbackDebugField)
+    var debugSuggestions: SearchSuggestionsController {
+        if let current = SearchViewController.debugCurrent, current.view.window != nil {
+            return current.debugSuggestions
+        }
+        return shell?.debugEnsureSearchRoot()?.debugSuggestions ?? fallbackDebugSuggestions
+    }
     #endif
 
     private let toggleButton = IconButton(symbol: "sidebar.leading", size: 15, side: 32, height: 28,
                                           help: String(localized: "显示或隐藏边栏 (⌃⌘S)"))
-    private let searchField = CapsuleSearchField()
-    private lazy var suggestions = SearchSuggestionsController(field: searchField)
+    private let settingsButton = IconButton(symbol: "gearshape", size: 14, side: 28, height: 28,
+                                            help: String(localized: "设置"))
     private var toolbarItemsFaded = false
     private var toolbarItemsHidden = false
     private var bag = CancellableBag()
 
     private enum ItemID {
+        static let settings = NSToolbarItem.Identifier("kumone.settings")
         static let sidebar = NSToolbarItem.Identifier("kumone.sidebarToggle")
-        static let search = NSToolbarItem.Identifier("kumone.search")
     }
 
     init() {
@@ -42,14 +49,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                                 height: Theme.Layout.defaultWindowHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
-        window.title = "Kumone"
+        window.title = AppVersionInfo.name
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.collectionBehavior.insert(.fullScreenPrimary)
-        // Listed by the Window menu's own "Kumone" entry instead.
+        // Listed by the Window menu's own app entry instead.
         window.isExcludedFromWindowsMenu = true
         window.contentMinSize = NSSize(width: Theme.Layout.minWindowWidth,
                                        height: Theme.Layout.minWindowHeight)
@@ -63,18 +70,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.toolbar = toolbar
 
         toggleButton.onPress = { [weak self] in self?.shell?.toggleSidebar() }
+        settingsButton.onPress = { AppRouter.shared.presentSettings() }
+        settingsButton.tint = .secondaryLabelColor
+        settingsButton.symbolWeight = .regular
+        settingsButton.setAccessibilityIdentifier("appearanceSettings")
+        settingsButton.postsFrameChangedNotifications = true
         toggleButton.tint = .secondaryLabelColor
         toggleButton.symbolWeight = .regular
         toggleButton.hoverFill = .primary(0.06)
         toggleButton.pressScale = 1
         toggleButton.postsFrameChangedNotifications = true
-        // A pasted share link opens its page (#160); other text is searched
-        // and remembered. The dropdown suggests as you type (#238).
-        let search: (String) -> Void = { [weak self] text in
-            SearchSubmission.submit(text) { self?.shell?.openDestination(.search($0)) }
-        }
-        searchField.onSubmit = search
-        suggestions.onSearch = search
 
         window.contentViewController = root
         window.setContentSize(NSSize(width: Theme.Layout.defaultWindowWidth,
@@ -86,7 +91,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
         observeWindow(window)
         toggleButton.isHidden = true
-        searchField.isHidden = true
+        settingsButton.isHidden = true
         root.onShellReady = { [weak self] shell in self?.shellDidLoad(shell) }
     }
 
@@ -96,7 +101,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func shellDidLoad(_ shell: MainShellViewController) {
         // The setup gate shows no toolbar items; the shell brings them.
         toggleButton.isHidden = false
-        searchField.isHidden = false
+        settingsButton.isHidden = false
         shell.windowChrome = self
         reportToggleEdge()
     }
@@ -104,7 +109,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ItemID.sidebar, .flexibleSpace, ItemID.search]
+        [ItemID.sidebar, ItemID.settings]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -118,13 +123,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // Glass platter behind either item.
         item.isBordered = false
         switch identifier {
+        case ItemID.settings:
+            item.view = settingsButton
+            item.label = String(localized: "设置")
+            item.isNavigational = true
         case ItemID.sidebar:
             item.view = toggleButton
             item.label = String(localized: "显示或隐藏边栏")
             item.isNavigational = true
-        case ItemID.search:
-            item.view = searchField
-            item.label = String(localized: "搜索")
         default:
             return nil
         }
@@ -138,11 +144,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func setToolbarItemsFaded(_ faded: Bool) {
         guard faded != toolbarItemsFaded else { return }
         toolbarItemsFaded = faded
-        let views: [NSView] = [toggleButton, searchField]
         NSAnimationContext.runAnimationGroup { context in
             context.duration = MacMotion.reduceMotion ? 0 : (faded ? 0.15 : 0.3)
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            for view in views { view.animator().alphaValue = faded ? 0 : 1 }
+            toggleButton.animator().alphaValue = faded ? 0 : 1
+            settingsButton.animator().alphaValue = faded ? 0 : 1
         }
     }
 
@@ -163,10 +169,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let shouldBeVisible = !(toolbarItemsHidden && window.styleMask.contains(.fullScreen))
         if toolbar.isVisible != shouldBeVisible { toolbar.isVisible = shouldBeVisible }
-        if !toolbarItemsHidden, !toolbarItemsFaded {
-            for view in [toggleButton, searchField] as [NSView] where view.alphaValue < 1 {
-                view.animator().alphaValue = 1
-            }
+        if !toolbarItemsHidden, !toolbarItemsFaded, toggleButton.alphaValue < 1 {
+            toggleButton.animator().alphaValue = 1
+            settingsButton.animator().alphaValue = 1
         }
     }
 
@@ -192,7 +197,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 }
                 .store(in: &bag)
         }
-        center.publisher(for: NSView.frameDidChangeNotification, object: toggleButton)
+        center.publisher(for: NSView.frameDidChangeNotification, object: settingsButton)
             .sinkOnMain { [weak self] _ in self?.reportToggleEdge() }
             .store(in: &bag)
     }
@@ -212,7 +217,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// can stay clear of it (it moves in full screen, with no window buttons).
     private func reportToggleEdge() {
         guard toggleButton.window != nil else { return }
-        let frame = toggleButton.convert(toggleButton.bounds, to: nil)
+        let last = settingsButton.window == nil ? toggleButton : settingsButton
+        let frame = last.convert(last.bounds, to: nil)
         shell?.setToggleTrailingEdge(frame.maxX)
     }
 
@@ -235,6 +241,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 /// The main window. Ordering out (close) is the only way it leaves the
 /// screen, so `MainWindowVisibility` follows it here too.
 final class MainAppWindow: NSWindow {
+    weak var nowPlayingContainer: NowPlayingContainerView?
+
+    private func activeCapsuleSearchField() -> CapsuleSearchField? {
+        var node = firstResponder as? NSView
+        while let current = node {
+            if let capsule = current as? CapsuleSearchField { return capsule }
+            node = current.superview
+        }
+        return nil
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if let page = nowPlayingContainer, page.isActive {
+            switch event.type {
+            case .mouseMoved, .leftMouseDragged, .keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel:
+                page.activity?()
+            default: break
+            }
+        }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if nowPlayingContainer?.handleContextClick(event) == true { return }
+            if event.window === self, let capsule = activeCapsuleSearchField() {
+                let point = capsule.convert(event.locationInWindow, from: nil)
+                if !capsule.bounds.contains(point) {
+                    makeFirstResponder(nil)
+                }
+            }
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
+
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
         MainWindowVisibility.shared.update(isVisible: false, isOnScreen: false)

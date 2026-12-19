@@ -16,11 +16,24 @@
 //   primary-tinted capsule (关注) and circle (⋯) beside it.
 import AppKit
 
+@MainActor
+enum MusicPageTypography {
+    static let title = NSFont.systemFont(ofSize: 30, weight: .bold)
+
+    static func heading(_ text: String) -> NSView {
+        InsetContainerView(NSTextField.label(text, font: title), horizontal: Theme.Layout.contentInset)
+    }
+}
+
 enum PageMetrics {
     /// The bottom inset that keeps the last row clear of the player bar.
     static var playerClearance: CGFloat {
         Theme.Layout.playerChromeClearance + Theme.Layout.scrollBreathingMargin
     }
+}
+
+extension Notification.Name {
+    static let pageScrollVisibilityDidChange = Notification.Name("KumonePageScrollVisibilityDidChange")
 }
 
 final class PageScrollView: NSScrollView {
@@ -92,8 +105,18 @@ final class PageScrollView: NSScrollView {
         }
     }
 
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: self)
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: self)
+    }
+
     func scrollToTop() {
-        contentView.scroll(to: .zero)
+        contentView.scroll(to: NSPoint(x: 0, y: -contentInsets.top))
         reflectScrolledClipView(contentView)
     }
 }

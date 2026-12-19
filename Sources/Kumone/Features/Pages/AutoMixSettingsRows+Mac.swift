@@ -14,6 +14,7 @@ final class AutoMixSettingsRows {
     private let downloader = StemModelDownloader.shared
     private var stemRows: [StemModelRow] = []
     private var stemsToggle: FormSwitch?
+    private let stemCaption = FormCaptionRow("")
     #endif
 
     init() {
@@ -74,26 +75,30 @@ final class AutoMixSettingsRows {
         let hint = String(localized: "分离人声与伴奏，让衔接更自然。")
         let toggle = FormSwitch(accessibilityLabel: String(localized: "增强过渡"))
         toggle.setAccessibilityHelp(hint)
-        toggle.onChange = { [settings] in settings.automixStemsEnabled = $0 }
+        toggle.onChange = { [settings, downloader] enabled in
+            if enabled { downloader.enableStems() } else { settings.automixStemsEnabled = false }
+        }
         stemsToggle = toggle
         let stems = FormControlRow(String(localized: "增强过渡"), subtitle: hint, accessory: toggle)
         // Only these rows need model state; download progress never reaches
         // the rest of the form.
         stemRows = downloader.specs.map { StemModelRow(spec: $0, downloader: downloader) }
-        let caption = FormCaptionRow(String(localized: "下载后可用，耗电较高。"))
 
         settings.$automixStemsEnabled.map { _ in () }
-            .merge(with: downloader.$states.map { _ in () })
+            .merge(with: downloader.$states.map { _ in () }, downloader.$preparingMetal.map { _ in () })
             .sinkOnMain { [weak self] in DispatchQueue.main.async { self?.applyStemState() } }
             .store(in: &bag)
         applyStemState()
-        return [stems] + stemRows + [caption]
+        return [stems] + stemRows + [stemCaption]
     }
 
     private func applyStemState() {
+        stemCaption.text = downloader.preparingMetal
+            ? String(localized: "正在准备分轨资源…")
+            : String(localized: "首次开启可能需下载分轨资源，约 38 MB。")
         let installed = downloader.vocalsInstalled
         stemsToggle?.isOn = settings.automixStemsEnabled && installed
-        stemsToggle?.isEnabled = installed
+        stemsToggle?.isEnabled = installed && !downloader.preparingMetal
         for row in stemRows { row.apply(downloader.state(for: row.spec)) }
     }
     #endif

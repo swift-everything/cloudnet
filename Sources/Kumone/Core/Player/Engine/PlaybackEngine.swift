@@ -742,23 +742,28 @@ final class PlaybackEngine: @unchecked Sendable {
                 forPeakDBFS: peakDBFS, afterTrimDB: trimDB,
                 masterLimiterActive: masterLimiterActive)
             journalRetiredPadLocked(state, deck: deck, peakDBFS: peakDBFS, trimDB: trimDB)
-            if fileFormat.sampleRate == graphFormat.sampleRate,
-               fileFormat.channelCount == graphFormat.channelCount {
-                state.source = .file(file)
-            } else {
-                // Hi-Res / mono: convert in chunks instead of reconnecting
-                // the graph (which would throw while the other deck renders).
-                let feeder = FileFeeder(file: file, output: graphFormat, queue: queue)
-                state.source = .convertedFile(feeder)
-                wireFeederLocked(feeder, deck: deck)
-                wireFeederTraceLocked(feeder, state: state)
-            }
-            state.format = graphFormat
+            attachFileLocked(file, to: state, deck: deck)
             returnToServiceLocked(state)
             trace.record(.scheduleSegment, state.traceDeck, .loadFile,
                          0, Double(state.generation))
         }
         return duration
+    }
+
+    private func attachFileLocked(_ file: AVAudioFile, to state: DeckState, deck: Deck) {
+        let fileFormat = file.processingFormat
+        if fileFormat.sampleRate == graphFormat.sampleRate,
+           fileFormat.channelCount == graphFormat.channelCount {
+            state.source = .file(file)
+        } else {
+            // Hi-Res / mono: convert in chunks instead of reconnecting
+            // the graph (which would throw while the other deck renders).
+            let feeder = FileFeeder(file: file, output: graphFormat, queue: queue)
+            state.source = .convertedFile(feeder)
+            wireFeederLocked(feeder, deck: deck)
+            wireFeederTraceLocked(feeder, state: state)
+        }
+        state.format = graphFormat
     }
 
     /// Hook a feeder's chunk delivery into the deck's buffer bookkeeping —
@@ -781,7 +786,6 @@ final class PlaybackEngine: @unchecked Sendable {
                                         completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 guard let self else { return }
                 self.queue.async {
-                    feeder.bufferPlayed()
                     self.streamBufferPlayedLocked(deck: deck, generation: generation)
                 }
             }
@@ -919,9 +923,9 @@ final class PlaybackEngine: @unchecked Sendable {
                 state.isPlaying = true
                 self.seekFeederLocked(state, feeder: feeder, to: seconds, .play)
                 self.startNodeIfNeededLocked(state)
-            case .stream(let loader):
+            case .stream:
                 state.isPlaying = true
-                if seconds > 0.25, abs(seconds - self.livePositionLocked(state)) > 0.5, loader.canSeek {
+                if seconds > 0, state.streamStalled || abs(seconds - self.livePositionLocked(state)) > 0.5 {
                     self.seekStreamLocked(state, deck: deck, to: seconds, .play)
                 }
                 self.startNodeIfNeededLocked(state)
@@ -1124,12 +1128,32 @@ final class PlaybackEngine: @unchecked Sendable {
         }
     }
 
-    /// File decks seek sample-accurately. Stream decks restart the transfer
-    /// from a CBR byte estimate; if the stream cannot seek yet (bitrate still
-    /// unknown), the request is ignored — see ProgressiveLoader.seek.
     func seek(deck: Deck, to seconds: TimeInterval) {
+        seek(deck: deck, to: seconds, completedStream: nil)
+    }
+
+    /// Prefer the complete file on the first seek after cache promotion.
+    /// Keep the existing deck, pause state and fader flush across the switch.
+    @discardableResult
+    func seek(deck: Deck, to seconds: TimeInterval, completedStream url: URL?) -> TimeInterval? {
+        let file = url.flatMap { try? AVAudioFile(forReading: $0) }
+        let duration = file.map { Double($0.length) / $0.processingFormat.sampleRate }
+        readMirror.withLock {
+            $0.positions[deck] = seconds
+            if let duration { $0.durations[deck] = duration }
+        }
         queue.async {
             let state = self.deckStates[deck]!
+            if let file, case .stream(let loader) = state.source {
+                loader.cancel()
+                state.pendingStreamBuffers = 0
+                state.streamEnded = false
+                if state.streamStalled {
+                    state.streamStalled = false
+                    self.eventContinuation.yield(.streamResumed(deck))
+                }
+                self.attachFileLocked(file, to: state, deck: deck)
+            }
             // The seek's flush window mutes this deck while the chain drains,
             // so settling the ride now is inaudible — and the level it comes
             // back at is the one the new position deserves.
@@ -1143,8 +1167,7 @@ final class PlaybackEngine: @unchecked Sendable {
             case .convertedFile(let feeder):
                 self.seekFeederLocked(state, feeder: feeder, to: seconds, .seek)
                 self.startNodeIfNeededLocked(state)
-            case .stream(let loader):
-                guard loader.canSeek else { return }
+            case .stream:
                 self.seekStreamLocked(state, deck: deck, to: seconds, .seek)
                 self.startNodeIfNeededLocked(state)
             }
@@ -1153,6 +1176,7 @@ final class PlaybackEngine: @unchecked Sendable {
             // top of its out point.
             self.revalidateTransitionAfterSeekLocked(deck)
         }
+        return duration
     }
 
     /// Bounded on the main thread (`EngineQueueHandoff`): while the queue is
@@ -2171,6 +2195,13 @@ final class PlaybackEngine: @unchecked Sendable {
         guard !state.hostScheduledStart else { return }
         guard state.isPlaying, !isPaused, state.isConnected, engine.isRunning else { return }
         guard !state.player.isPlaying else { return }
+        // An empty node can advance its sample clock through silence. The
+        // first buffer callback retries this start once audio is available.
+        switch state.source {
+        case .stream, .convertedFile:
+            guard state.pendingStreamBuffers > 0 else { return }
+        case .none, .file: break
+        }
         trace.record(.play, state.traceDeck, .play, state.lastKnownPosition)
         playRetryingLocked(state.player, attempt: attempt,
                            failure: "deck start failed deck=\(journalDeckName(state))") {
@@ -4232,6 +4263,7 @@ final class PlaybackEngine: @unchecked Sendable {
         state.pendingStreamBuffers -= 1
         _ = livePositionLocked(state)
         if case .convertedFile(let feeder) = state.source {
+            feeder.bufferPlayed()
             checkFeederStarvationLocked(deck, state, feeder: feeder)
         }
         if case .stream(let loader) = state.source,
@@ -4286,7 +4318,7 @@ final class PlaybackEngine: @unchecked Sendable {
         state.startOffset = seconds
         state.lastKnownPosition = seconds
         if !state.streamStalled {
-            // Buffering until the range request lands.
+            // Buffering until the target frame is decoded.
             state.streamStalled = true
             eventContinuation.yield(.streamStalled(deck))
         }
@@ -5787,16 +5819,9 @@ final class PlaybackEngine: @unchecked Sendable {
             case .convertedFile(let feeder):
                 seekFeederLocked(state, feeder: feeder, to: state.lastKnownPosition, .graphRebuild)
                 startNodeIfNeededLocked(state)
-            case .stream(let loader):
-                // Scheduled PCM was dropped with the graph; restart the
-                // transfer from the cached position. This abandons the .part
-                // cache write for this download (documented limitation).
-                if loader.canSeek {
-                    seekStreamLocked(state, deck: deck, to: state.lastKnownPosition, .graphRebuild)
-                } else {
-                    state.generation += 1
-                    state.pendingStreamBuffers = 0
-                }
+            case .stream:
+                // Re-cue from the retained bytes after the graph dropped its PCM.
+                seekStreamLocked(state, deck: deck, to: state.lastKnownPosition, .graphRebuild)
                 startNodeIfNeededLocked(state)
             }
         }

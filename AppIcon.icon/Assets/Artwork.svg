@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>开口</title>
+  <rect width="256" height="256" fill="#FA293D"/>
+  <path id="note" fill="#FFFFFF" fill-rule="evenodd"
+        d="M150 161 C150 184 120 209 90 209 C72 209 60 200 60 184 C60 161 90 136 120 136 Q125 136 130 137 V54 C130 44 137 41 146 46 C168 63 198 70 198 94 C198 107 190 119 175 127 C171 129 168 126 171 122 C190 100 181 87 150 74Z"/>
+</svg>

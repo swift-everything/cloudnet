@@ -2,12 +2,11 @@
 import AppKit
 import Combine
 
-/// The floating player bar (`PlayerBar`): a 56pt glass capsule inset 20pt
-/// from the page column's sides and 16pt from its bottom, over a faint
-/// window-colour fade. Left: artwork (opens Now Playing), the title marquee,
-/// artist, like / add-to-playlist. Centre: queue order (or FM trash),
-/// previous, play/pause, next, repeat (or the FM mark) above the scrubber.
-/// Right: quality tag, lyrics, desktop lyrics, queue, output device, volume.
+/// A fixed-size glass capsule centred in the page column, 16pt above the
+/// bottom edge over a full-width fade. Transport sits on the left, current artwork,
+/// metadata and the scrubber in the centre, and library and audio controls
+/// on the right.
+///
 ///
 /// Every control observes only the `@Published` value it shows, and the
 /// scrubber moves layers on a progress tick — nothing here relayouts the
@@ -15,25 +14,28 @@ import Combine
 @MainActor
 final class PlayerBarView: FlippedView {
     private let fade = CAGradientLayer()
-    private let capsule = GlassBackgroundView(shape: .capsule, strokeOpacity: 0.06, interactive: true)
+    private let capsule = GlassBackgroundView(shape: .capsule, strokeOpacity: 0.06)
+    private var capsuleTrackingArea: NSTrackingArea?
 
-    // Left
+    // Now playing
     private let artworkButton = ArtworkButton()
+    var transitionSource: NSView { artworkButton }
+    var transitionArtwork: NSImage? { artworkButton.thumbnail }
     private let titleView = MarqueeTextView(text: String(localized: "未在播放"), fontSize: 13, weight: .medium)
     private let vipBadge = BadgeLabel(.vip)
-    private let artistLabel = NSTextField.label("Kumone", font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+    private let artistLabel = NSTextField.label(AppVersionInfo.name, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
     private let likeButton = IconButton(symbol: "heart", size: 13, help: String(localized: "喜欢"))
     private let addButton = IconButton(symbol: "rectangle.stack.badge.plus", size: 13,
                                        help: String(localized: "收藏到歌单…"))
 
-    // Centre
+    // Transport
     private let center = FlippedView()
     private let orderButton = IconButton(symbol: "shuffle", size: 12)
     private let trashButton = IconButton(symbol: "trash", size: 12, help: String(localized: "不喜欢，换一首"))
     private let previousButton = IconButton(symbol: "backward.fill", size: 14, help: String(localized: "上一首"))
     private let playButton = PlayPauseButton()
     private let nextButton = IconButton(symbol: "forward.fill", size: 14, help: String(localized: "下一首"))
-    private let repeatButton = IconButton(symbol: "repeat", size: 12, help: String(localized: "循环模式"))
+    private let repeatButton = IconButton(symbol: "repeat", size: 12)
     private let fmMark = NSImageView()
     private let scrubber = ScrubberView()
 
@@ -61,14 +63,19 @@ final class PlayerBarView: FlippedView {
         layer?.addSublayer(fade)
         addSubview(capsule)
         let content = capsule.contentView
-        for view in [artworkButton, titleView, vipBadge, artistLabel, likeButton, addButton, center,
+        for view in [artworkButton, titleView, vipBadge, artistLabel, likeButton, addButton, center, scrubber,
                      qualityTag, lyricsButton, desktopLyricsButton, queueButton, routeButton, volumeButton] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = true
             content.addSubview(view)
         }
-        for view in [orderButton, trashButton, previousButton, playButton, nextButton, repeatButton, fmMark, scrubber] as [NSView] {
+        for view in [orderButton, trashButton, previousButton, playButton, nextButton, repeatButton, fmMark] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = true
             center.addSubview(view)
+        }
+        for button in [orderButton, trashButton, previousButton, nextButton, repeatButton, likeButton, addButton,
+                       lyricsButton, desktopLyricsButton, queueButton, routeButton, volumeButton] {
+            button.backgroundRadius = 13
+            button.hoverFill = .contrast(0.12)
         }
         artistLabel.cell?.lineBreakMode = .byTruncatingTail
         fmMark.image = NSImage.symbol("wave.3.right.circle.fill", pointSize: 12)
@@ -84,11 +91,28 @@ final class PlayerBarView: FlippedView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Only the capsule takes clicks; the fade lets them through to the page.
+    /// Only the capsule owns hits. Its empty spaces are opaque to the page,
+    /// but the exposed page on either side of the bar remains interactive.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        let local = convert(point, from: superview)
+        guard capsule.frame.contains(local) else { return nil }
+        return super.hitTest(point) ?? self
     }
+
+    // Crossing the capsule edge can leave the pointer inside the *same*
+    // underlying card. AppKit won't send that card another enter/exit.
+    override func mouseEntered(with event: NSEvent) { HoverSync.schedule(window) }
+    override func mouseExited(with event: NSEvent) { HoverSync.schedule(window) }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
 
     // MARK: Actions
 
@@ -105,12 +129,12 @@ final class PlayerBarView: FlippedView {
         // An episode's line names its podcast, which a click opens (#133).
         let radioClick = NSClickGestureRecognizer(target: self, action: #selector(openRadio))
         artistLabel.addGestureRecognizer(radioClick)
-        orderButton.onPress = { [weak self] in self?.player.cycleQueueOrder() }
+        PlaybackModeMenu.order.configure(orderButton, player: player)
         trashButton.onPress = { [weak self] in self?.player.fmTrash() }
         previousButton.onPress = { [weak self] in self?.player.previous() }
         playButton.onPress = { [weak self] in self?.player.togglePlayPause() }
         nextButton.onPress = { [weak self] in self?.player.next() }
-        repeatButton.onPress = { [weak self] in self?.player.cycleRepeatMode() }
+        PlaybackModeMenu.repeatMode.configure(repeatButton, player: player)
         lyricsButton.onPress = { [weak self] in
             guard let player = self?.player else { return }
             player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
@@ -176,14 +200,14 @@ final class PlayerBarView: FlippedView {
             .sinkDistinctOnMain { [weak self] order in
                 self?.orderButton.symbolName = order.symbolName
                 self?.orderButton.isActive = order != .listed
-                self?.orderButton.toolTip = order.controlHelp
-                self?.orderButton.setAccessibilityLabel(order.controlHelp)
+                self?.orderButton.showPlaybackMode(order.menuTitle)
             }
             .store(in: &bag)
         player.$repeatMode
             .sinkDistinctOnMain { [weak self] mode in
                 self?.repeatButton.symbolName = mode == .one ? "repeat.1" : "repeat"
                 self?.repeatButton.isActive = mode != .off
+                self?.repeatButton.showPlaybackMode(mode.menuTitle)
             }
             .store(in: &bag)
         player.$servedQuality
@@ -226,14 +250,16 @@ final class PlayerBarView: FlippedView {
     private func apply(track: Track?) {
         self.track = track
         titleView.update(text: track?.name ?? String(localized: "未在播放"), fontSize: 13, weight: .medium)
-        artistLabel.stringValue = track?.playerSubtitle ?? "Kumone"
+        artistLabel.stringValue = "  —  " + (track?.playerSubtitle ?? AppVersionInfo.name)
         let radioName = track?.podcastRadioID != nil ? track?.album.name : nil
         artistLabel.toolTip = radioName.map { String(localized: "打开播客：\($0)") }
         vipBadge.isHidden = track?.fee != 1
         likeButton.isHidden = track == nil
         addButton.isHidden = track == nil
+        artworkButton.isEnabled = track != nil
         artworkButton.url = track?.album.picUrl?.resizedImageURL(128)
         center.alphaValue = track == nil ? 0.5 : 1
+        scrubber.alphaValue = center.alphaValue
         applyLiked(AccountStore.shared.likedTrackIDs)
         needsLayout = true
     }
@@ -259,6 +285,7 @@ final class PlayerBarView: FlippedView {
         fmMark.isHidden = !isFM
         previousButton.isEnabled = !isFM
         queueButton.isEnabled = !isFM
+        needsLayout = true
     }
 
     private func applyQuality() {
@@ -310,12 +337,18 @@ final class PlayerBarView: FlippedView {
         updateFade()
         CATransaction.commit()
 
-        let capsuleFrame = NSRect(x: 20, y: 0, width: max(0, bounds.width - 40),
-                                  height: Theme.Layout.playerBarHeight)
+        let width = min(700, max(0, bounds.width - 40))
+        let height = Theme.Layout.playerBarHeight
+        let capsuleFrame = NSRect(x: (bounds.midX - width / 2).rounded(), y: 0, width: width, height: height)
         capsule.frame = capsuleFrame
-        let width = capsuleFrame.width
-        let height = capsuleFrame.height
-        let compact = width < 860
+        if capsuleTrackingArea?.rect != capsuleFrame {
+            if let capsuleTrackingArea { removeTrackingArea(capsuleTrackingArea) }
+            let area = NSTrackingArea(rect: capsuleFrame, options: [.mouseEnteredAndExited, .activeInActiveApp],
+                                      owner: self)
+            addTrackingArea(area)
+            capsuleTrackingArea = area
+            HoverSync.schedule(window)
+        }
         let inner = NSRect(x: 14, y: 0, width: max(0, width - 28), height: height)
 
         // Right section, laid out from the trailing edge.
@@ -323,55 +356,52 @@ final class PlayerBarView: FlippedView {
         for button in [volumeButton, routeButton, queueButton, desktopLyricsButton, lyricsButton] {
             x -= 26
             button.frame = NSRect(x: x, y: (height - 26) / 2, width: 26, height: 26)
-            x -= 4
+            x -= 2
         }
-        let showsTag = !compact && !qualityTag.text.isEmpty
-        qualityTag.isHidden = !showsTag
-        if showsTag {
-            let size = qualityTag.intrinsicContentSize
-            x -= 2 + size.width
-            qualityTag.frame = NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height)
-            x -= 4
+        if track != nil {
+            for button in [addButton, likeButton] {
+                x -= 26
+                button.frame = NSRect(x: x, y: (height - 26) / 2, width: 26, height: 26)
+                x -= 2
+            }
         }
-        let rightStart = x + 4
+        center.frame = NSRect(x: inner.minX, y: 0, width: 162, height: height)
+        layoutCenter(width: center.bounds.width, height: height)
 
-        // Left section.
-        let leftWidth: CGFloat = compact ? 180 : 252
-        artworkButton.frame = NSRect(x: inner.minX, y: (height - 38) / 2, width: 38, height: 38)
-        let textX = inner.minX + 38 + 10
-        let clusterWidth: CGFloat = track == nil ? 0 : 10 + 26 + 2 + 26
-        let available = max(0, leftWidth - 48 - clusterWidth)
+        // Keep the cover and seek track stationary when quality changes.
+        let origin = center.frame.maxX + 12
+        let span = max(0, x - 8 - origin)
+        artworkButton.frame = NSRect(x: origin, y: (height - 38) / 2, width: 38, height: 38)
+        let textX = artworkButton.frame.maxX + 10
+        let textWidth = max(0, span - 48)
+        scrubber.frame = NSRect(x: textX, y: height / 2 + 2, width: textWidth, height: 14)
+
         let vipWidth: CGFloat = vipBadge.isHidden ? 0 : 6 + vipBadge.intrinsicContentSize.width
         let titleNeeded = MarqueeTextView.textWidth(titleView.currentText, fontSize: 13, weight: .medium)
-        let titleWidth = min(titleNeeded, max(0, available - vipWidth))
-        let artistNeeded = ceil(artistLabel.intrinsicContentSize.width)
-        let artistWidth = min(artistNeeded, available)
-        let textsWidth = max(titleWidth + vipWidth, artistWidth)
-        let artistHeight = ceil(artistLabel.intrinsicContentSize.height)
-        let textsHeight = 17 + 1 + artistHeight
-        let textsY = ((height - textsHeight) / 2).rounded()
-        titleView.frame = NSRect(x: textX, y: textsY, width: titleWidth, height: 17)
+        let artistNeeded = MarqueeTextView.textWidth(artistLabel.stringValue, fontSize: 12, weight: .regular) + 8
+        let tagSize = qualityTag.intrinsicContentSize
+        qualityTag.isHidden = qualityTag.text.isEmpty || titleNeeded + artistNeeded + vipWidth + 6 + tagSize.width > textWidth
+        let tagWidth = qualityTag.isHidden ? 0 : 6 + tagSize.width
+        let available = max(0, textWidth - vipWidth - tagWidth)
+        let titleWidth = min(titleNeeded, max(available * 0.58, available - artistNeeded))
+        let artistWidth = min(artistNeeded, available - titleWidth)
+        let start = textX + floor((available - titleWidth - artistWidth) / 2)
+        let y = height / 2 - 17
+        titleView.frame = NSRect(x: start, y: y, width: titleWidth, height: 17)
         if !vipBadge.isHidden {
             let size = vipBadge.intrinsicContentSize
-            vipBadge.frame = NSRect(x: textX + titleWidth + 6, y: textsY + (17 - size.height) / 2,
+            vipBadge.frame = NSRect(x: start + titleWidth + 6, y: y + (17 - size.height) / 2,
                                     width: size.width, height: size.height)
         }
-        artistLabel.frame = NSRect(x: textX - 2, y: textsY + 18, width: artistWidth + 4, height: artistHeight)
-        let clusterX = textX + textsWidth + 10
-        likeButton.frame = NSRect(x: clusterX, y: (height - 26) / 2, width: 26, height: 26)
-        addButton.frame = NSRect(x: clusterX + 28, y: (height - 26) / 2, width: 26, height: 26)
-
-        // Centre section between the two.
-        let centerX = inner.minX + leftWidth + 12
-        let centerWidth = max(0, rightStart - 12 - centerX)
-        center.frame = NSRect(x: centerX, y: 0, width: centerWidth, height: height)
-        layoutCenter(width: centerWidth, height: height)
+        artistLabel.frame = NSRect(x: start + titleWidth + vipWidth, y: y + 1, width: artistWidth, height: 17)
+        if !qualityTag.isHidden {
+            qualityTag.frame = NSRect(x: artistLabel.frame.maxX + 6, y: y + (17 - tagSize.height) / 2,
+                                      width: tagSize.width, height: tagSize.height)
+        }
     }
 
     private func layoutCenter(width: CGFloat, height: CGFloat) {
-        // Buttons row (30pt for play/pause) and the 14pt scrubber, 3pt apart.
-        let contentHeight: CGFloat = 30 + 3 + 14
-        let top = ((height - contentHeight) / 2).rounded(.down)
+        let top = ((height - 30) / 2).rounded()
         let rowWidth: CGFloat = 26 * 4 + 34 + 6 * 4
         var x = ((width - rowWidth) / 2).rounded()
         let iconY = top + 2
@@ -386,9 +416,6 @@ final class PlayerBarView: FlippedView {
         x += 26 + 6
         repeatButton.frame = NSRect(x: x, y: iconY, width: 26, height: 26)
         fmMark.frame = repeatButton.frame
-        let scrubberWidth = min(460, width)
-        scrubber.frame = NSRect(x: ((width - scrubberWidth) / 2).rounded(), y: top + 33,
-                                width: scrubberWidth, height: 14)
     }
 }
 
@@ -397,7 +424,11 @@ final class PlayerBarView: FlippedView {
 
 /// 38pt cover with a hairline border and soft shadow; opens Now Playing.
 private final class ArtworkButton: PressableControl {
+    @objc private func openMini() { MiniPlayerWindow.toggle() }
     private let artwork = ArtworkImageView(cornerRadius: Theme.Radius.small)
+    var thumbnail: NSImage? { artwork.image }
+    private let shade = FlippedView()
+    private let expand = NSImageView()
 
     var url: URL? {
         get { artwork.url }
@@ -406,10 +437,31 @@ private final class ArtworkButton: PressableControl {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        disabledOpacity = 1
+        isEnabled = false
+        clipsToBounds = false
         artwork.borderOpacity = 0.1
         addSubview(artwork)
+        shade.wantsLayer = true
+        shade.layer?.cornerCurve = .continuous
+        shade.layer?.cornerRadius = Theme.Radius.small
+        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        shade.alphaValue = 0
+        shade.setAccessibilityElement(false)
+        expand.image = NSImage.symbol("arrow.down.left.and.arrow.up.right", pointSize: 18, weight: .bold)
+        expand.imageScaling = .scaleNone
+        expand.contentTintColor = .white
+        expand.setDropShadow(opacity: 0.25, radius: 1.5, y: 0.5)
+        expand.setAccessibilityElement(false)
+        shade.addSubview(expand)
+        addSubview(shade)
         setDropShadow(opacity: 0.2, radius: 4, y: 2)
         toolTip = String(localized: "打开播放页")
+        let options = NSMenu()
+        let mini = NSMenuItem(title: String(localized: "迷你播放器"), action: #selector(openMini), keyEquivalent: "")
+        mini.target = self
+        options.addItem(mini)
+        menu = options
         setAccessibilityLabel(String(localized: "打开播放页"))
         setAccessibilityHelp(String(localized: "打开播放页"))
     }
@@ -420,39 +472,78 @@ private final class ArtworkButton: PressableControl {
     override func layout() {
         super.layout()
         artwork.frame = bounds
+        shade.frame = bounds
+        expand.frame = shade.bounds
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: Theme.Radius.small,
                                    cornerHeight: Theme.Radius.small, transform: nil)
+    }
+
+    override func hoverDidChange() {
+        animateCover()
+        MacMotion.animate(duration: MacMotion.quick.duration, timing: MacMotion.quick.timing) {
+            self.shade.animator().alphaValue = self.isHovering ? 1 : 0
+        }
+        guard let layer = expand.layer, !MacMotion.reduceMotion else { return }
+        // Animate about the symbol's centre without changing AppKit's anchor
+        // or its hit target. Reverse from the visible size on quick crossings.
+        let scale: CGFloat = 0.58
+        let inset = bounds.midX * (1 - scale)
+        let small = CATransform3DScale(CATransform3DMakeTranslation(inset, inset, 0), scale, scale, 1)
+        let animation = CABasicAnimation(keyPath: "transform")
+        let current = layer.animation(forKey: "expand") != nil ? layer.presentation()?.transform : nil
+        animation.fromValue = current ?? (isHovering ? small : CATransform3DIdentity)
+        animation.toValue = isHovering ? CATransform3DIdentity : small
+        animation.duration = MacMotion.quick.duration
+        animation.timingFunction = MacMotion.quick.timing
+        layer.add(animation, forKey: "expand")
+    }
+
+    /// Scale the cover and overlay together, leaving the hit area, press
+    /// transform and neighbouring controls in their original positions.
+    private func animateCover() {
+        guard let layer else { return }
+        let animated = !MacMotion.reduceMotion && window != nil && isEnabled
+        let from = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        let scale: CGFloat = isHovering && animated ? 42.0 / 38.0 : 1
+        let offset = 1 - scale
+        let centre = CATransform3DMakeTranslation(bounds.midX * offset, bounds.midY * offset, 0)
+        let target = CATransform3DScale(centre, scale, scale, 1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = target
+        CATransaction.commit()
+
+        layer.removeAnimation(forKey: "coverHover")
+        guard animated, !CATransform3DEqualToTransform(from, target) else { return }
+        let spring = CASpringAnimation(keyPath: "sublayerTransform")
+        spring.fromValue = NSValue(caTransform3D: from)
+        spring.toValue = NSValue(caTransform3D: target)
+        spring.stiffness = 625
+        spring.damping = isHovering ? 20 : 36
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: "coverHover")
     }
 }
 
 // MARK: - Play / pause
 
-/// The 30pt accent-gradient circle; a small spinner while buffering.
+/// A monochrome transport symbol or a small spinner while buffering.
 private final class PlayPauseButton: PressableControl {
     var isPlaying = false { didSet { if isPlaying != oldValue { update(animated: true) } } }
     var isBuffering = false { didSet { if isBuffering != oldValue { update(animated: true) } } }
 
-    private let gradient = CAGradientLayer()
     private let icon = NSImageView()
     private let spinner = NSProgressIndicator()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        gradient.colors = [NativeTheme.accentGradientStart.cgColor, NativeTheme.accentDeep.cgColor]
-        // Top-leading → bottom-trailing in a flipped layer.
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        gradient.cornerRadius = 15
-        gradient.masksToBounds = true
-        layer?.addSublayer(gradient)
-        setDropShadow(NativeTheme.accent, opacity: 0.35, radius: 5, y: 1)
+        layer?.cornerRadius = 15
         icon.imageScaling = .scaleNone
-        icon.contentTintColor = .white
+        icon.contentTintColor = .labelColor
         addSubview(icon)
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        spinner.appearance = NSAppearance(named: .darkAqua)
         addSubview(spinner)
         update(animated: false)
     }
@@ -462,14 +553,15 @@ private final class PlayPauseButton: PressableControl {
 
     override func layout() {
         super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        layer?.shadowPath = CGPath(ellipseIn: bounds, transform: nil)
-        CATransaction.commit()
         icon.frame = bounds
         let side: CGFloat = 16 * 0.7 / 0.7
         spinner.frame = NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+    }
+
+    override func hoverDidChange() {
+        MacMotion.animate(duration: MacMotion.quick.duration, timing: MacMotion.quick.timing) {
+            self.layer?.backgroundColor = self.resolvedCGColor(.contrast(self.isHovering ? 0.12 : 0))
+        }
     }
 
     private func update(animated: Bool) {
@@ -486,7 +578,7 @@ private final class PlayPauseButton: PressableControl {
             fade.duration = 0.2
             icon.layer?.add(fade, forKey: "symbol")
         }
-        icon.image = NSImage.symbol(isPlaying ? "pause.fill" : "play.fill", pointSize: 12.5, weight: .bold)
+        icon.image = NSImage.symbol(isPlaying ? "pause.fill" : "play.fill", pointSize: 18, weight: .bold)
         let label = isPlaying ? String(localized: "暂停") : String(localized: "播放")
         setAccessibilityLabel(label)
     }
@@ -496,7 +588,7 @@ private final class PlayPauseButton: PressableControl {
 
 /// Elapsed time, the 3.5pt track with its accent fill and a hover/drag
 /// thumb, and the duration. Progress ticks only move layers.
-final class ScrubberView: FlippedView {
+final class ScrubberView: FlippedView, HoverSyncing {
     var progress: TimeInterval = 0 { didSet { if !isDragging { updateProgress() } } }
     var duration: TimeInterval = 0 { didSet { durationLabel.stringValue = Formatters.duration(duration); updateProgress() } }
 
@@ -575,18 +667,20 @@ final class ScrubberView: FlippedView {
     private func updateProgress(animatedThumb: Bool = false) {
         let width = trackArea.bounds.width
         let midY = trackArea.bounds.height / 2
+        let expanded = isDragging || (isHovering && duration > 0)
+        let thickness: CGFloat = expanded ? 5 : 3.5
         CATransaction.begin()
-        CATransaction.setDisableActions(!animatedThumb)
-        CATransaction.setAnimationDuration(0.2)
-        rail.frame = NSRect(x: 0, y: midY - 1.75, width: width, height: 3.5)
-        rail.cornerRadius = 1.75
-        fill.frame = NSRect(x: 0, y: midY - 1.75, width: max(3.5, width * fraction), height: 3.5)
-        fill.cornerRadius = 1.75
+        CATransaction.setDisableActions(!animatedThumb || MacMotion.reduceMotion)
+        CATransaction.setAnimationDuration(MacMotion.quick.duration)
+        rail.frame = NSRect(x: 0, y: midY - thickness / 2, width: width, height: thickness)
+        rail.cornerRadius = thickness / 2
+        fill.frame = NSRect(x: 0, y: rail.frame.minY, width: min(width, max(thickness, width * fraction)), height: thickness)
+        fill.cornerRadius = thickness / 2
         let diameter = thumbDiameter
         thumb.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
         thumb.position = CGPoint(x: width * fraction, y: midY)
         thumb.cornerRadius = diameter / 2
-        thumb.opacity = isHovering || isDragging ? 1 : 0
+        thumb.opacity = expanded ? 1 : 0
         CATransaction.commit()
         let text = Formatters.duration(isDragging ? dragProgress : progress)
         if elapsedLabel.stringValue != text { elapsedLabel.stringValue = text }
@@ -594,20 +688,39 @@ final class ScrubberView: FlippedView {
     }
 
     private func updateHoverArea() {
+        guard trackingArea?.rect != trackArea.frame else { return }
         if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: trackArea.frame, options: [.mouseEnteredAndExited, .activeInActiveApp],
+        let area = NSTrackingArea(rect: trackArea.frame, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
     }
 
+    private let preview = SeekPreview(frame: .zero)
+    private func updatePreview(_ event: NSEvent) {
+        preview.show(event, from: self, rail: trackArea.frame, duration: duration)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { preview.hide() }
+    }
+    override func mouseMoved(with event: NSEvent) { updatePreview(event) }
     override func mouseEntered(with event: NSEvent) {
-        isHovering = true
-        updateProgress(animatedThumb: true)
+        updatePreview(event)
+        setHovering(HoverSync.containsHit(self, at: event.locationInWindow))
     }
 
-    override func mouseExited(with event: NSEvent) {
-        isHovering = false
+    override func mouseExited(with event: NSEvent) { preview.hide(); setHovering(false) }
+
+    func syncHover(chain: Set<ObjectIdentifier>, point: NSPoint?) {
+        setHovering(chain.contains(ObjectIdentifier(self)))
+    }
+
+    private func setHovering(_ hovering: Bool) {
+        guard hovering != isHovering else { return }
+        if !hovering { preview.hide() }
+        isHovering = hovering
+        HoverSync.track(self, hovering: hovering)
         updateProgress(animatedThumb: true)
     }
 
@@ -630,14 +743,17 @@ final class ScrubberView: FlippedView {
             updateProgress()
             if next.type == .leftMouseUp { break }
         }
+        preview.hide()
         player.seek(to: dragProgress)
         isDragging = false
         player.isScrubbing = false
         progress = dragProgress
         updateProgress(animatedThumb: true)
+        HoverSync.schedule(window)
     }
 
     private func drag(to event: NSEvent) {
+        updatePreview(event)
         let x = trackArea.convert(event.locationInWindow, from: nil).x
         let width = max(1, trackArea.bounds.width)
         dragProgress = Double(min(max(x / width, 0), 1)) * PlayerService.shared.duration
@@ -647,7 +763,7 @@ final class ScrubberView: FlippedView {
 // MARK: - Volume
 
 /// The volume popover: a 22×110 vertical slider.
-private final class VolumePopoverController: NSViewController {
+final class VolumePopoverController: NSViewController {
     override func loadView() {
         let container = FlippedView(frame: NSRect(x: 0, y: 0, width: 22 + 20, height: 110 + 24))
         let slider = VolumeSliderView(frame: NSRect(x: 10, y: 12, width: 22, height: 110))

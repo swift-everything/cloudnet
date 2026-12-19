@@ -1,5 +1,6 @@
 #if os(macOS)
 import Combine
+import Foundation
 import Sparkle
 
 /// Wraps Sparkle's standard updater so the app menu can observe its state.
@@ -9,14 +10,25 @@ final class UpdaterManager: ObservableObject {
 
     @Published private(set) var canCheckForUpdates = false
 
-    private let controller: SPUStandardUpdaterController
+    static let isConfigured: Bool = {
+        guard let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+              let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String else { return false }
+        return !key.isEmpty && feed.hasPrefix("https://")
+    }()
+
+    private let controller: SPUStandardUpdaterController?
 
     private init() {
-        controller = SPUStandardUpdaterController(
+        guard Self.isConfigured else {
+            controller = nil
+            return
+        }
+        let controller = SPUStandardUpdaterController(
             startingUpdater: true,
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
+        self.controller = controller
         controller.updater.publisher(for: \.canCheckForUpdates)
             .receive(on: DispatchQueue.main)
             .assign(to: &$canCheckForUpdates)
@@ -25,11 +37,11 @@ final class UpdaterManager: ObservableObject {
 
     /// Toggle Sparkle's scheduled update checks (#42).
     func setAutomaticChecks(_ enabled: Bool) {
-        controller.updater.automaticallyChecksForUpdates = enabled
+        controller?.updater.automaticallyChecksForUpdates = enabled
     }
 
     func checkForUpdates() {
-        controller.checkForUpdates(nil)
+        controller?.checkForUpdates(nil)
     }
 }
 #endif

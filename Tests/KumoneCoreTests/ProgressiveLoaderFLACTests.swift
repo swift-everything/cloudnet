@@ -179,7 +179,67 @@ struct ProgressiveLoaderFLACTests {
         #expect(outcome.decodedFrames > 5 * 44_100)
     }
 
-    @Test func seekDiscardsPendingBytesAndDoesNotPublishARangedMirror() throws {
+    // The first half compresses almost to nothing. Mapping a fraction of
+    // the file's bytes to the same fraction of its time cannot work here.
+    @Test func seekInVariableRateFLACKeepsTheRequestedAudioFrame() throws {
+        let rate = 44_100
+        let caf = try Fixtures.writeCAF(seconds: 12, sampleRate: Double(rate), channels: 2,
+                                        name: "variable-seek") { frame in
+            frame < 6 * rate ? 0 : 0.25 * sinf(Float(frame) * 0.31)
+        }
+        let flac = try Self.flacFixture(from: caf, name: "variable-seek")
+        let payload = try Data(contentsOf: flac)
+        let server = try TestHTTPServer(serving: payload)
+        defer { server.stop() }
+        let part = Fixtures.dir.appendingPathComponent("seek-\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: part) }
+        let output = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2))
+        let queue = DispatchQueue(label: "flac-test.seek")
+        let loader = ProgressiveLoader(remoteURL: server.url, formatHint: "flac",
+                                       partURL: part, output: output, queue: queue)
+        final class Capture: @unchecked Sendable {
+            var frames = 0
+            var firstSound: Int?
+            var error: Error?
+            var mirrors = 0
+        }
+        let capture = Capture()
+        let finished = DispatchSemaphore(value: 0)
+        loader.onBuffer = { buffer in
+            let samples = buffer.floatChannelData![0]
+            if capture.firstSound == nil,
+               let first = (0..<Int(buffer.frameLength)).first(where: { abs(samples[$0]) > 0.01 }) {
+                capture.firstSound = capture.frames + first
+            }
+            capture.frames += Int(buffer.frameLength)
+        }
+        loader.onMirrorCompleted = { _ in capture.mirrors += 1 }
+        loader.onCompleted = { finished.signal() }
+        loader.onError = { error in capture.error = error; finished.signal() }
+        loader.start()
+        defer { loader.cancel() }
+        try #require(finished.wait(timeout: .now() + 10) == .success)
+        let original = try queue.sync {
+            (capture.frames, try #require(capture.firstSound))
+        }
+        for targets: [Double] in [[3.25], [9.5, 0, 5.125], [0]] {
+            let offset = Int((targets.last! * Double(rate)).rounded())
+            queue.sync {
+                capture.frames = 0
+                capture.firstSound = nil
+                for target in targets { loader.seek(to: target) }
+            }
+            try #require(finished.wait(timeout: .now() + 10) == .success)
+            try queue.sync {
+                try #require(capture.error == nil)
+                #expect(capture.frames == original.0 - offset)
+                #expect(capture.firstSound == original.1 - offset)
+                #expect(capture.mirrors == 1)
+            }
+        }
+    }
+
+    @Test func seekDiscardsPendingPCMAndPublishesOnlyOneMirror() throws {
         let payload = try Data(contentsOf: Fixtures.streamADTS)
         let server = try TestHTTPServer(serving: payload)
         defer { server.stop() }
@@ -217,7 +277,6 @@ struct ProgressiveLoaderFLACTests {
         loader.start()
         defer { loader.cancel() }
         #expect(mirrored.wait(timeout: .now() + 30) == .success)
-        #expect(loader.canSeek)
         callbackQueue.sync {
             outcome.seeking = true
             loader.seek(to: 5)

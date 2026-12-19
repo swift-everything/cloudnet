@@ -5,6 +5,27 @@
 import AppKit
 import Combine
 
+/// Library rows use separate title and artist columns at both sizes.
+enum TrackRowLayout {
+    case standard, compactLibrary, spaciousLibrary
+
+    @MainActor static func adjusted(_ standard: CGFloat) -> CGFloat {
+        switch SettingsManager.shared.listDensity {
+        case -1: return 38
+        case 1: return 62
+        default: return standard
+        }
+    }
+
+    func height(for style: TrackRowStyle) -> CGFloat {
+        switch self {
+        case .standard: style.desktopRowHeight
+        case .compactLibrary: 38
+        case .spaciousLibrary: 56
+        }
+    }
+}
+
 /// What a row shows; the list computes it, the row only draws it.
 struct TrackRowContent {
     let track: Track
@@ -35,12 +56,13 @@ final class TrackRowView: NSTableCellView {
     var isHovering = false { didSet { if isHovering != oldValue { updateHover() } } }
 
     private let style: TrackRowStyle
+    private let rowLayout: TrackRowLayout
     private var content: TrackRowContent?
     private let container = FlippedView()
     private let checkView = NSImageView()
     private let indexLabel = NSTextField.label(font: NativeTheme.font(12, monospacedDigits: true), color: .tertiaryLabelColor)
     private let bars = SpectrumBarsView()
-    private let playButton = GlyphButton(symbol: "play.fill", size: 11, weight: .semibold)
+    private let playButton: GlyphButton
     private let artwork = TrackArtworkButton()
     private let titleLabel = NSTextField.label(font: NativeTheme.font(13, .medium))
     private let subtitleLabel = NSTextField.label(font: NativeTheme.font(12), color: .tertiaryLabelColor)
@@ -50,13 +72,17 @@ final class TrackRowView: NSTableCellView {
     private let reasonBadge = ReasonBadgeView()
     private let trailingLabel = NSTextField.label(font: NativeTheme.font(11, monospacedDigits: true), color: .tertiaryLabelColor)
     private let downloadControl = TrackDownloadControl()
-    private let heartButton = GlyphButton(symbol: "heart", size: 12, weight: .regular)
+    private let heartButton: GlyphButton
     private let durationLabel = NSTextField.label(font: NativeTheme.font(11.5, monospacedDigits: true), color: .tertiaryLabelColor)
     private var downloadState: TrackDownloadState?
     private var downloadObservation: AnyCancellable?
 
-    init(style: TrackRowStyle) {
+    init(style: TrackRowStyle, rowLayout: TrackRowLayout) {
         self.style = style
+        self.rowLayout = rowLayout
+        let spacious = rowLayout == .spaciousLibrary
+        playButton = GlyphButton(symbol: "play.fill", size: spacious ? 13 : 11, weight: .semibold)
+        heartButton = GlyphButton(symbol: "heart", size: spacious ? 14 : 12)
         super.init(frame: .zero)
         identifier = Self.reuseIdentifier
         wantsLayer = true
@@ -70,7 +96,17 @@ final class TrackRowView: NSTableCellView {
         durationLabel.alignment = .right
         checkView.imageScaling = .scaleNone
         albumLabel.font = NativeTheme.font(12)
-        artistsLabel.font = NativeTheme.font(11.5)
+        artistsLabel.font = NativeTheme.font(spacious ? 13 : 11.5)
+        if spacious {
+            indexLabel.font = NativeTheme.font(13, monospacedDigits: true)
+            titleLabel.font = NativeTheme.font(15, .medium)
+            subtitleLabel.font = NativeTheme.font(13)
+            trailingLabel.alignment = .right
+            for label in [trailingLabel, durationLabel] {
+                label.font = NativeTheme.font(12.5, monospacedDigits: true)
+                label.textColor = .secondaryLabelColor
+            }
+        }
         [checkView, indexLabel, bars, playButton, artwork, titleLabel, subtitleLabel, vipBadge, artistsLabel,
          albumLabel, reasonBadge, trailingLabel, downloadControl, heartButton, durationLabel]
             .forEach { container.addSubview($0) }
@@ -232,6 +268,8 @@ final class TrackRowView: NSTableCellView {
         container.frame = bounds
         guard let content else { return }
         let height = bounds.height - 1
+        let spacious = rowLayout == .spaciousLibrary
+        let columns = rowLayout != .standard
         let midY = height / 2
         var x = content.inset + 10
         var right = bounds.width - content.inset - 10
@@ -250,22 +288,27 @@ final class TrackRowView: NSTableCellView {
         playButton.frame = NSRect(x: slot.midX - 11, y: midY - 11, width: 22, height: 22)
         x += 28 + 12
         if style != .albumTrack {
-            artwork.frame = NSRect(x: x, y: midY - 21, width: 42, height: 42)
-            x += 42 + 12
+            let side = min(height - 8, SettingsManager.shared.listDensity == 1 ? 48 : 42)
+            artwork.frame = NSRect(x: x, y: midY - side / 2, width: side, height: side)
+            x += side + 12
         }
 
         // Trailing group, laid out from the right edge.
-        durationLabel.frame = NSRect(x: right - 36 - 4, y: midY - 8, width: 40, height: 16)
-        right -= 36 + 8
+        let durationWidth: CGFloat = spacious ? 48 : 40
+        durationLabel.frame = centered(durationLabel, in: NSRect(x: right - durationWidth, y: 0,
+                                                                  width: durationWidth, height: height))
+        right -= durationWidth + 4
         if style != .episode {
-            heartButton.frame = NSRect(x: right - 16, y: midY - 10, width: 16, height: 20)
-            right -= 16 + 8
+            let heartWidth: CGFloat = spacious ? 24 : 16
+            heartButton.frame = NSRect(x: right - heartWidth, y: midY - 12, width: heartWidth, height: 24)
+            right -= heartWidth + 8
         }
         downloadControl.frame = NSRect(x: right - 24, y: midY - 12, width: 24, height: 24)
         right -= 24 + 12
-        if !trailingLabel.isHidden {
-            let width = textWidth(trailingLabel)
-            trailingLabel.frame = NSRect(x: right - width, y: midY - 7, width: width, height: 15)
+        if spacious || !trailingLabel.isHidden {
+            // Keep the artist column aligned across different timestamps and play counts.
+            let width: CGFloat = spacious ? 96 : textWidth(trailingLabel)
+            trailingLabel.frame = centered(trailingLabel, in: NSRect(x: right - width, y: 0, width: width, height: height))
             right -= width + 12
         }
         if !reasonBadge.isHidden {
@@ -277,16 +320,19 @@ final class TrackRowView: NSTableCellView {
         if style == .full {
             // Title and album share what is left; the album column caps at 220.
             let available = max(0, right - x)
-            let albumWidth = min(220, max(0, (available - 12) / 2))
+            let albumWidth = min(220, max(0, (available - 12) / (columns ? 3 : 2)))
             albumLabel.frame = NSRect(x: right - albumWidth, y: midY - 8, width: albumWidth, height: 16)
             right -= albumWidth + 12
         }
 
-        // Title stack: name (+ alias) + VIP, artists below.
-        let stackWidth = max(0, right - x)
-        let titleHeight: CGFloat = 17
-        let artistHeight: CGFloat = 15
-        let top = (midY - (titleHeight + 2 + artistHeight) / 2).rounded()
+        // Library pages place artists in a separate column.
+        let available = max(0, right - x)
+        let artistShare: CGFloat = spacious ? 0.40 : 0.36
+        let inlineArtist = columns ? floor(available * artistShare) : 0
+        let stackWidth = max(0, available - inlineArtist - (columns ? 12 : 0))
+        let titleHeight: CGFloat = spacious ? 19 : 17
+        let artistHeight: CGFloat = spacious ? 17 : 15
+        let top = (midY - (columns ? titleHeight : titleHeight + 2 + artistHeight) / 2).rounded()
         var badgeWidth: CGFloat = 0
         if !vipBadge.isHidden { badgeWidth = vipBadge.intrinsicContentSize.width + 6 }
         let textSpace = max(0, stackWidth - badgeWidth)
@@ -305,7 +351,9 @@ final class TrackRowView: NSTableCellView {
             vipBadge.frame = NSRect(x: cursor + 6, y: top + (titleHeight - size.height) / 2, width: size.width,
                                     height: size.height)
         }
-        artistsLabel.frame = NSRect(x: x, y: top + titleHeight + 2, width: stackWidth, height: artistHeight)
+        artistsLabel.frame = columns
+            ? NSRect(x: right - inlineArtist, y: top + 1, width: inlineArtist, height: artistHeight)
+            : NSRect(x: x, y: top + titleHeight + 2, width: stackWidth, height: artistHeight)
     }
 
     /// The single-line width a label's text needs (NSTextField's intrinsic

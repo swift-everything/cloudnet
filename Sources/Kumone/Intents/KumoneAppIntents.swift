@@ -20,7 +20,7 @@ extension KumoneIntentError: CustomLocalizedStringResourceConvertible {
 
 public struct PlaySongIntent: AppIntent {
     public static let title: LocalizedStringResource = "播放歌曲"
-    public static let description = IntentDescription("在 Kumone 中搜索一首歌并播放最匹配的结果。")
+    public static let description = IntentDescription("搜索一首歌并播放最匹配的结果。")
     public static let openAppWhenRun = false
 
     @Parameter(title: "歌名", requestValueDialog: IntentDialog("你想听哪首歌？"))
@@ -45,7 +45,7 @@ public struct PlaySongIntent: AppIntent {
 
 public struct PlayDailyRecommendationsIntent: AppIntent {
     public static let title: LocalizedStringResource = "播放每日推荐"
-    public static let description = IntentDescription("在 Kumone 中播放今天的每日推荐。")
+    public static let description = IntentDescription("播放今天的每日推荐。")
     public static let openAppWhenRun = false
 
     public init() {}
@@ -59,7 +59,7 @@ public struct PlayDailyRecommendationsIntent: AppIntent {
 
 public struct PlayLikedSongsIntent: AppIntent {
     public static let title: LocalizedStringResource = "播放我喜欢的音乐"
-    public static let description = IntentDescription("在 Kumone 中播放「我喜欢的音乐」歌单。")
+    public static let description = IntentDescription("播放「我喜欢的音乐」歌单。")
     public static let openAppWhenRun = false
 
     public init() {}
@@ -73,7 +73,7 @@ public struct PlayLikedSongsIntent: AppIntent {
 
 public struct PlayPersonalFMIntent: AppIntent {
     public static let title: LocalizedStringResource = "播放私人漫游"
-    public static let description = IntentDescription("在 Kumone 中开始私人漫游（私人 FM）。")
+    public static let description = IntentDescription("开始私人漫游（私人 FM）。")
     public static let openAppWhenRun = false
 
     public init() {}
@@ -87,7 +87,7 @@ public struct PlayPersonalFMIntent: AppIntent {
 
 public struct PlayPlaylistIntent: AppIntent {
     public static let title: LocalizedStringResource = "播放歌单"
-    public static let description = IntentDescription("在 Kumone 中播放你创建或收藏的歌单。")
+    public static let description = IntentDescription("播放你创建或收藏的歌单。")
     public static let openAppWhenRun = false
 
     @Parameter(title: "歌单", requestValueDialog: IntentDialog("你想听哪个歌单？"))
@@ -125,7 +125,7 @@ extension PlayPlaylistIntent: AudioPlaybackIntent {}
 
 public struct PausePlaybackIntent: AppIntent {
     public static let title: LocalizedStringResource = "暂停播放"
-    public static let description = IntentDescription("暂停 Kumone 正在播放的音乐。")
+    public static let description = IntentDescription("暂停当前音乐。")
     public static let openAppWhenRun = false
 
     public init() {}

@@ -9,13 +9,13 @@
 
 <div align="center">
 
-<img src="docs/icon.png" width="140" alt="Kumone" />
+<img src="docs/icon.png" width="140" alt="cloudnet" />
 
-# Kumone
+# cloudnet
 
-**雲の音 — 原生 macOS 与 iOS 音乐播放器**
+**轻量的原生 macOS 网易云音乐客户端**
 
-AppKit 与 UIKit 编写 · 无第三方服务器 · Sparkle 自动更新
+Apple Music 风格界面 · 同步歌词 · 迷你播放器 · 本地 MCP
 
 [![Platform](https://img.shields.io/badge/platform-macOS%2015%2B-blue?logo=apple)](#构建)
 [![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
@@ -34,9 +34,7 @@ AppKit 与 UIKit 编写 · 无第三方服务器 · Sparkle 自动更新
 
 </div>
 
-## 名字由来
-
-**Kumone** 取自日语 **雲の音**（*kumo no ne*，「云的声音」），缩合为一个词 —— **雲音**（假名写作 くもね，读作 *kumone*）：从云端飘落到你耳边的音乐。
+cloudnet 基于 [Kumone](https://github.com/missuo/kumone) 开发，保留原有的登录状态、音乐库和播放记录。macOS 版支持 `cloudnet://` 和旧的 `kumone://` 链接。iOS 工程继续使用 Kumone 名称。
 
 ## 功能
 
@@ -55,29 +53,19 @@ AppKit 与 UIKit 编写 · 无第三方服务器 · Sparkle 自动更新
 - 🔍 **搜索** — 综合 / 单曲 / 歌手 / 专辑 / 歌单，热搜词占位
 - ⌨️ **系统集成** — 媒体键 / 控制中心（Now Playing）、听歌打卡、退出后恢复播放队列
 - ☁️ **iCloud 同步** — 多设备之间接续播放听歌状态、设置偏好及登录态；基于 iCloud Drive 共享目录实现，无中心服务器（详见 [iCloud 同步说明](docs/icloud-sync/icloud-sync.md)）
-- 🌐 **多语言** — 简体中文与英文界面，跟随系统语言；Sparkle 更新说明双语
+- 🌐 **多语言** — 简体中文与英文界面，跟随系统语言
 
 ## 安装
 
 要求 macOS 15+（Universal：Apple Silicon 与 Intel 均支持）。
 
-### Homebrew
+请用下方的[构建命令](#构建)生成 `.build/app/cloudnet.app`。首次切换前退出 Kumone，两个版本共用本地数据。连接 AI 客户端请参阅 [MCP 配置](docs/mcp.md)。
 
-```bash
-brew install owo-network/brew/kumone --cask
-```
-
-### 手动下载
-
-从 [Releases](https://github.com/missuo/kumone/releases/latest) 下载最新的
-`Kumone-x.y.z.zip`，解压后拖入「应用程序」。
-
-应用已使用 Developer ID 签名并通过 Apple 公证，内置 Sparkle 自动更新
-（菜单栏 Kumone → 检查更新…）。
+本地构建采用临时签名。只有在构建时配置了 cloudnet 的 Sparkle 公钥，应用才会启用更新功能。
 
 ### iOS / iPadOS（侧载）
 
-每次发版都会附带**无签名**的 `Kumone-iOS-x.y.z.ipa`（iOS 16+）。Kumone 是非官方客户端，不会上架 App Store 或 TestFlight，请用侧载工具以自己的 Apple ID 签名安装 —— [AltStore](https://altstore.io)、[SideStore](https://sidestore.io)、[Sideloadly](https://sideloadly.io) 或 Xcode 均可。iOS 26+ 的 Tab Bar 使用系统原生 Liquid Glass；iOS 16–25 则回退为仿制的玻璃栏。
+上游 Kumone 每次发版都会附带**无签名**的 `Kumone-iOS-x.y.z.ipa`（iOS 16+）。Kumone 是非官方客户端，不会上架 App Store 或 TestFlight，请用侧载工具以自己的 Apple ID 签名安装 —— [AltStore](https://altstore.io)、[SideStore](https://sidestore.io)、[Sideloadly](https://sideloadly.io) 或 Xcode 均可。iOS 26+ 的 Tab Bar 使用系统原生 Liquid Glass；iOS 16–25 则回退为仿制的玻璃栏。
 
 更新：iOS 应用无法自我替换。设置 → 关于 → **检查更新** 会提示是否有新版本并给出下载链接，下载新 IPA 后用同一工具重新安装即可，登录状态与设置会保留。AltStore / SideStore 也可通过 source 自动追踪发布：添加源地址 <https://github.com/missuo/kumone/releases/latest/download/altstore.json>，之后每次发版都会自动出现在更新列表里。
 
@@ -115,8 +103,9 @@ make configure           # 切回默认的无 CarPlay 构建
 要求 macOS 15+、Xcode 26+。
 
 ```bash
-swift build                    # 编译
-Scripts/build-app.sh           # 打包 .app（输出 .build/app/Kumone.app）
+export SWIFT_BUILD_FLAGS="--build-system native"
+swift build --build-system native # 编译
+Scripts/build-app.sh           # 打包 .app（输出 .build/app/cloudnet.app）
 Scripts/compile_and_run.sh     # 杀进程 → 重新打包 → 启动
 ```
 
@@ -138,7 +127,7 @@ Sources/Kumone/
 
 ## Credits
 
-Kumone 是从零编写的 Swift 实现，未复制以下项目的代码，但深度参考了它们的设计与实现思路，在此致谢：
+上游 Kumone 是从零编写的 Swift 实现，未复制以下项目的代码，但深度参考了它们的设计与实现思路，在此致谢：
 
 - [YesPlayMusic](https://github.com/qier222/YesPlayMusic)（MIT，© qier222）— 功能设计，以及参考其 API 设计规范
 - [kaset](https://github.com/sozercan/kaset)（MIT，© sozercan）— UI 设计系统、动效与 SwiftPM 打包方案的参考

@@ -96,7 +96,7 @@ final class SearchSongsItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("SearchSongsItem")
 
     /// A song row of the list.
-    static let rowHeight = TrackRowStyle.full.desktopRowHeight + 1
+    static var rowHeight: CGFloat { TrackRowLayout.adjusted(TrackRowStyle.full.desktopRowHeight) + 1 }
 
     /// The item's height for `rows` songs (the list's 1pt header and footer rows included).
     static func height(rows: Int) -> CGFloat { CGFloat(rows) * rowHeight + 2 }

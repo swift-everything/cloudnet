@@ -58,15 +58,15 @@ final class LyricsListView: NSView {
 
         /// The now-playing page's right column (`bigLyricLine`).
         static let nowPlaying = Metrics(
-            activeSize: 26, inactiveSize: 20, activeWeight: .bold, inactiveWeight: .semibold,
-            aboveActiveSize: 15, aboveInactiveSize: 13, belowActiveSize: 16, belowInactiveSize: 14,
+            activeSize: 34, inactiveSize: 34, activeWeight: .bold, inactiveWeight: .bold,
+            aboveActiveSize: 17, aboveInactiveSize: 17, belowActiveSize: 20, belowInactiveSize: 20,
             secondaryWeight: .medium,
-            activeColor: .white, inactiveColor: NSColor.white.withAlphaComponent(0.45),
+            activeColor: .white, inactiveColor: NSColor.white.withAlphaComponent(0.56),
             secondaryActiveColor: NSColor.white.withAlphaComponent(0.7),
             secondaryInactiveColor: NSColor.white.withAlphaComponent(0.35),
             unsyncedColor: NSColor.white.withAlphaComponent(0.8),
-            activeScale: 1.02, lineSpacing: 26, innerSpacing: 5, topInset: 200, bottomInset: 240,
-            horizontalPadding: 24, scrollResponse: 0.8, fadesEdges: true, karaoke: true)
+            lineSpacing: 34, innerSpacing: 6, topInset: 0, bottomInset: 0,
+            horizontalPadding: 16, scrollResponse: 0.72, fadesEdges: true, karaoke: true)
 
         /// The main window's lyrics panel (`LyricsPanel.lyricLine`).
         static let panel = Metrics(
@@ -105,7 +105,14 @@ final class LyricsListView: NSView {
     private var styleCache: [LineState: NativeKaraokeLineView.Style] = [:]
     private var rows: [Int: LyricsRowView] = [:]
     private var spareRows: [LyricsRowView] = []
-    private var isUserScrolling = false
+    private var isUserScrolling = false {
+        didSet {
+            guard oldValue != isUserScrolling, metrics.karaoke else { return }
+            for (index, row) in rows { updateFocus(row, index: index) }
+        }
+    }
+    private var measuredHeight: CGFloat = -1
+    private var sizeFactor: CGFloat = 1
     private var resumeTask: Task<Void, Never>?
     private var scrollAnimation: ScrollSpring?
     private var scrollTicks = 0
@@ -159,13 +166,17 @@ final class LyricsListView: NSView {
     private func observe() {
         let settings = settings
         // Anything that changes how lines are drawn or measured.
-        Publishers.MergeMany([
+        var styleChanges = [
             settings.$lyricsAnnotation.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             settings.$showLyricsTranslation.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             settings.$verbatimLyrics.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             settings.$lyricsFontScale.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-        ])
-        .dropFirst(4)
+        ]
+        if metrics.karaoke {
+            styleChanges.append(settings.$immersiveLyricsCentered.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
+        }
+        Publishers.MergeMany(styleChanges)
+        .dropFirst(styleChanges.count)
         .sinkOnMain { [weak self] in
             DispatchQueue.main.async { self?.stylesChanged() }
         }
@@ -179,6 +190,9 @@ final class LyricsListView: NSView {
             .store(in: &bag)
         LyricsFeed.shared.$activeIndex
             .sinkDistinctOnMain { [weak self] index in self?.setActive(index, animated: true) }
+            .store(in: &bag)
+        player.lyricsCursor.didSeek
+            .sinkOnMain { [weak self] in self?.followSeek() }
             .store(in: &bag)
         player.$isPlaying
             .sinkDistinctOnMain { [weak self] playing in
@@ -269,7 +283,7 @@ final class LyricsListView: NSView {
     // MARK: Styles and measuring
 
     private var fontScale: CGFloat {
-        CGFloat(SettingsManager.normalizedLyricsFontScale(settings.lyricsFontScale))
+        sizeFactor * CGFloat(SettingsManager.normalizedLyricsFontScale(settings.lyricsFontScale))
     }
 
     private func style(_ state: LineState) -> NativeKaraokeLineView.Style {
@@ -292,8 +306,9 @@ final class LyricsListView: NSView {
         style.secondarySize = (active ? metrics.belowActiveSize : metrics.belowInactiveSize) * scale
         style.aboveSize = (active ? metrics.aboveActiveSize : metrics.aboveInactiveSize) * scale
         style.secondaryWeight = metrics.secondaryWeight
+        style.alignment = metrics.karaoke && settings.immersiveLyricsCentered ? .center : .left
         style.spacing = metrics.innerSpacing
-        style.unsungOpacity = KaraokeWipe.unsungLevel
+        style.unsungOpacity = metrics.karaoke ? 0.48 : KaraokeWipe.unsungLevel
         styleCache[state] = style
         return style
     }
@@ -328,8 +343,14 @@ final class LyricsListView: NSView {
         return height
     }
 
-    /// Heights and tops for every line, and the document's size.
-    private func relayout() {
+    /// Pad the two ends independently so the first and last timed lines
+    /// can each reach the centre, even with different numbers of wraps.
+    private func edgeInset(for height: CGFloat) -> CGFloat {
+        let viewport = scrollView.contentView.bounds.height
+        return isSynced ? max(0, (viewport - height) / 2) : max(0, viewport * 0.13 - 14)
+    }
+
+    private func relayout(animatedFrom oldTops: [Int: CGFloat]? = nil) {
         // Not laid out yet: measuring at no width would wrap every line.
         guard bounds.width > metrics.horizontalPadding * 2 + 20 else { return }
         let width = textWidth
@@ -338,19 +359,19 @@ final class LyricsListView: NSView {
             heightCache.removeAll()
         }
         heights = lines.indices.map { height(of: $0, state(of: $0)) }
-        tops = []
+        tops.removeAll(keepingCapacity: true)
         tops.reserveCapacity(lines.count)
-        // The lines sit between two spacers, with the stack's spacing
-        // between every two children (spacers included).
-        var y = metrics.topInset + metrics.lineSpacing
+        var y = metrics.karaoke ? edgeInset(for: heights.first ?? 0) : metrics.topInset + metrics.lineSpacing
         for height in heights {
+            if !tops.isEmpty { y += metrics.lineSpacing }
             tops.append(y)
-            y += height + metrics.lineSpacing
+            y += height
         }
-        contentHeight = lines.isEmpty ? 0 : y + metrics.bottomInset
+        let tail = metrics.karaoke ? edgeInset(for: heights.last ?? 0) : metrics.lineSpacing + metrics.bottomInset
+        contentHeight = lines.isEmpty ? 0 : y + tail
         let viewport = scrollView.contentView.bounds.size
         document.frame = NSRect(x: 0, y: 0, width: viewport.width, height: max(contentHeight, viewport.height))
-        updateVisibleRows(animatedFrom: nil)
+        updateVisibleRows(animatedFrom: oldTops)
     }
 
     override func layout() {
@@ -360,10 +381,24 @@ final class LyricsListView: NSView {
         CATransaction.setDisableActions(true)
         fade.frame = scrollView.bounds
         CATransaction.commit()
+        let resized = measuredHeight != bounds.height
+        measuredHeight = bounds.height
+        if metrics.karaoke {
+            let factor = max(25, min(42, (textWidth * 0.068).rounded())) / metrics.activeSize
+            if factor != sizeFactor {
+                sizeFactor = factor
+                stylesChanged()
+                return
+            }
+        }
         if textWidth != measuredWidth || document.frame.width != scrollView.contentView.bounds.width
-            || heights.count != lines.count {
+            || heights.count != lines.count || (metrics.karaoke && resized) {
             relayout()
-            if !isUserScrolling, scrollAnimation == nil { adoptActive() }
+            if !isUserScrolling { adoptActive() }
+        } else if resized, !isUserScrolling {
+            // An expanding panel can start with a zero-height viewport. Its
+            // line metrics are unchanged, but the playback anchor has moved.
+            adoptActive()
         }
     }
 
@@ -439,7 +474,18 @@ final class LyricsListView: NSView {
                       accessibilityText: line.text.isEmpty ? "♪" : line.text, seekable: isSynced)
         row.setResting(scale: state == .active ? metrics.activeScale : 1,
                        opacity: state == .inactive ? metrics.inactiveRowOpacity : 1)
+        updateFocus(row, index: index)
         configureWipe(row, index: index)
+    }
+
+    private func updateFocus(_ row: LyricsRowView, index: Int) {
+        guard metrics.karaoke else { return }
+        guard let activeIndex, isSynced, index != activeIndex, !isUserScrolling,
+              !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast else {
+            row.setBlurRadius(0)
+            return
+        }
+        row.setBlurRadius(abs(activeIndex - index) == 1 ? 0.85 : 1.35)
     }
 
     private func configureWipe(_ row: LyricsRowView, index: Int) {
@@ -449,12 +495,19 @@ final class LyricsListView: NSView {
             let line = lines[index]
             wipe = { KaraokeWipe.progress(for: line, words: words, at: PlayerService.shared.livePlaybackTime) }
         }
-        row.setWipe(wipe, running: isPlaying && isWindowVisible)
+        row.setWipe(wipe, running: isPlaying && isWindowVisible && !isHidden)
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden { cancelScrollAnimation() }
+            updateWipeRunning()
+        }
     }
 
     private func updateWipeRunning() {
         guard let index = activeIndex, let row = rows[index] else { return }
-        row.setWipeRunning(isPlaying && isWindowVisible && window != nil)
+        row.setWipeRunning(isPlaying && isWindowVisible && window != nil && !isHidden)
     }
 
     private func refreshPausedWipe() {
@@ -473,22 +526,11 @@ final class LyricsListView: NSView {
         guard tops.count == lines.count else {
             // Not measured yet (no width): the next layout places it.
             relayout()
+            if !isUserScrolling { adoptActive() }
             return
         }
-        let animate = animated && window != nil && !MacMotion.reduceMotion
-        var oldTops: [Int: CGFloat] = [:]
-        for (line, row) in rows { oldTops[line] = row.frame.minY }
-        // Restyle the two lines that changed state, then move everything.
-        heights = lines.indices.map { height(of: $0, state(of: $0)) }
-        var y = metrics.topInset + metrics.lineSpacing
-        for line in lines.indices {
-            tops[line] = y
-            y += heights[line] + metrics.lineSpacing
-        }
-        contentHeight = y + metrics.bottomInset
-        let viewport = scrollView.contentView.bounds.size
-        document.frame.size = NSSize(width: viewport.width, height: max(contentHeight, viewport.height))
-        updateVisibleRows(animatedFrom: animate ? oldTops : nil)
+        let animate = animated && window != nil && !isHidden && !MacMotion.reduceMotion
+        relayout(animatedFrom: animate ? rows.mapValues { $0.frame.minY } : nil)
         for changed in [previous, index].compactMap({ $0 }) {
             guard let row = rows[changed] else { continue }
             let oldSize = changed == previous ? metrics.activeSize : metrics.inactiveSize
@@ -497,8 +539,11 @@ final class LyricsListView: NSView {
             if animate {
                 // Grow (or shrink) from the size it was drawn at.
                 let fromScale = (oldSize / newSize) * (changed == previous ? metrics.activeScale : 1)
-                row.springScale(from: fromScale)
+                if fromScale != 1 { row.springScale(from: fromScale) }
             }
+        }
+        if metrics.karaoke {
+            for (line, row) in rows { updateFocus(row, index: line) }
         }
         guard let index, !isUserScrolling else { return }
         let target = centeredOffset(for: index)
@@ -613,7 +658,15 @@ final class LyricsListView: NSView {
         resumeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.holdDuration)
             guard !Task.isCancelled else { return }
-            self?.isUserScrolling = false
+            guard let self else { return }
+            self.isUserScrolling = false
+            if self.metrics.karaoke, !self.isHidden, let index = self.activeIndex {
+                if MacMotion.reduceMotion {
+                    self.adoptActive()
+                } else {
+                    self.animateScroll(to: self.centeredOffset(for: index))
+                }
+            }
         }
     }
 
@@ -624,6 +677,19 @@ final class LyricsListView: NSView {
     }
 
     // MARK: Seeking
+
+    private func followSeek() {
+        guard isSynced, !lines.isEmpty else { return }
+        endUserScrolling()
+        cancelScrollAnimation()
+        if activeIndex == nil {
+            scroll(to: 0)
+        } else {
+            adoptActive()
+        }
+        for (index, row) in rows { updateFocus(row, index: index) }
+        refreshPausedWipe()
+    }
 
     private func clicked(at point: NSPoint) {
         guard isSynced else { return }
@@ -797,6 +863,7 @@ private final class LyricsRowView: NSView {
     override func layout() {
         super.layout()
         line.frame = bounds
+        line.maximumWidth = bounds.width
         applyRestingTransform()
     }
 
@@ -846,6 +913,20 @@ private final class LyricsRowView: NSView {
     }
 
     // MARK: Resting state and springs
+
+    /// Apply a subtle optical blur only to the cached, inactive text.
+    /// Scrolling restores crisp lines for reading and seeking.
+    private var blurRadius: CGFloat = 0
+
+    func setBlurRadius(_ radius: CGFloat) {
+        guard let layer, radius != blurRadius else { return }
+        blurRadius = radius
+        if radius > 0, let blur = CIFilter(name: "CIGaussianBlur", parameters: ["inputRadius": radius]) {
+            layer.filters = [blur]
+        } else {
+            layer.filters = nil
+        }
+    }
 
     func setResting(scale: CGFloat, opacity: CGFloat) {
         restingScale = scale

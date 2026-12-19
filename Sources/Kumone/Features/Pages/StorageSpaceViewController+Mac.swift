@@ -172,7 +172,7 @@ final class StorageSpaceViewController: NSViewController {
         }
 
         totalRow.titleLabel.stringValue = snapshot?.partial == true
-            ? String(localized: "已统计的 Kumone 占用") : String(localized: "Kumone 占用")
+            ? String(localized: "已统计的 \(AppVersionInfo.name) 占用") : String(localized: "\(AppVersionInfo.name) 占用")
         totalRow.value = snapshot.map { format($0.appBytes) } ?? "—"
         imageRow.value = size(.imageCache)
         musicRow.value = size(.musicCache)

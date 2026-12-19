@@ -11,7 +11,7 @@ final class StorageCapacityBarView: UIView {
 
     override init(frame: CGRect) {
         let colors = Self.legendColors
-        legendItems = [String(localized: "Kumone"), String(localized: "其他已用"), String(localized: "可用")]
+        legendItems = [AppVersionInfo.name, String(localized: "其他已用"), String(localized: "可用")]
             .enumerated().map { index, title in
                 let dot = UIView()
                 dot.backgroundColor = colors[index]

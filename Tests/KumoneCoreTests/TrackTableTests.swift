@@ -11,6 +11,35 @@ import Testing
 struct TrackTableTests {
     private let songHeight = TrackRowStyle.full.desktopRowHeight + 1
 
+    @Test func libraryRowSizesStayConsistentAcrossReloads() throws {
+        for (layout, height, cover) in [(TrackRowLayout.compactLibrary, CGFloat(38), CGFloat(30)),
+                                        (.spaciousLibrary, 56, 42)] {
+            let list = TrackListController(style: .compact, rowLayout: layout)
+            list.view.frame = NSRect(x: 0, y: 0, width: 784, height: 640)
+            list.view.layoutSubtreeIfNeeded()
+            let table = try #require(list.scrollView.documentView as? NSTableView)
+            for detail in ["16 分钟前", "100 次"] {
+                list.trailingTexts = [1: detail]
+                list.setTracks(tracks(12))
+                table.layoutSubtreeIfNeeded()
+                #expect(table.rect(ofRow: 1).height == height + 1)
+                #expect(table.rect(ofRow: 12).height == height + 1)
+                let row = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? TrackRowView)
+                row.layoutSubtreeIfNeeded()
+                let views = row.subviews.flatMap(\.subviews)
+                let artwork = try #require(views.compactMap { $0 as? TrackArtworkButton }.first)
+                #expect(artwork.frame.size == NSSize(width: cover, height: cover))
+                let artists = try #require(views.compactMap { $0 as? InlineLinksLabel }.first { !$0.isHidden })
+                let labels = views.compactMap { $0 as? NSTextField }
+                let title = try #require(labels.first { $0.stringValue == "Song 0" })
+                let trailing = try #require(labels.first { $0.stringValue == detail })
+                #expect(title.frame.maxX < artists.frame.minX)
+                #expect(artists.frame.maxX < trailing.frame.minX)
+                #expect(abs(title.frame.midY - artists.frame.midY) <= 1)
+            }
+        }
+    }
+
     @Test func offscreenHeaderRetainsItsHeightAcrossContentUpdates() throws {
         let list = makeList(header: 246)
         list.setTracks(tracks(1_200))
@@ -108,6 +137,38 @@ struct TrackTableTests {
         list.view.layoutSubtreeIfNeeded()
         #expect(table.rect(ofRow: 0).height > wideHeight)
         #expect(table.rect(ofRow: 1).height == songHeight)
+    }
+
+    @Test func mouseMovementUnderThePlayerCannotHighlightASong() throws {
+        let list = makeList()
+        let rect = list.view.bounds
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        let page = FlippedView(frame: rect)
+        window.contentView = page
+        defer { window.contentView = nil }
+        page.addSubview(list.view)
+        list.setTracks(tracks(20))
+        page.layoutSubtreeIfNeeded()
+        let table = try #require(list.scrollView.documentView as? NSTableView)
+        let row = try #require(table.view(atColumn: 0, row: 5, makeIfNecessary: true) as? TrackRowView)
+        let y = table.convert(table.rect(ofRow: 5), to: page).midY
+        let bar = PlayerBarView(frame: NSRect(x: 0, y: y - 28, width: rect.width, height: Theme.Layout.playerChromeClearance))
+        page.addSubview(bar)
+        page.layoutSubtreeIfNeeded()
+        func move(to x: CGFloat) throws {
+            let point = page.convert(NSPoint(x: x, y: y), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
+            table.mouseMoved(with: event)
+        }
+        try move(to: 60)
+        #expect(row.isHovering)
+        try move(to: 108)
+        #expect(!row.isHovering)
+        try move(to: 450)
+        #expect(!row.isHovering)
+        try move(to: 840)
+        #expect(row.isHovering)
     }
 
     // MARK: Fixtures

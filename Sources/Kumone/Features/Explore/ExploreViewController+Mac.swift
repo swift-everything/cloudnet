@@ -24,8 +24,25 @@ final class ExploreViewController: NSViewController, NSCollectionViewDelegate {
     private let footer = ExploreFooterView()
     private var showsToplists = false
 
-    /// Chips' top padding + chips + the gap to the grid.
-    private var headerHeight: CGFloat { 8 + chips.fittingSize.height + 20 }
+    private let showcase = FeaturedMusicView()
+    private var featuredTask: Task<Void, Never>?
+    private var headerHeight: CGFloat {
+        showcase.height(for: scrollView.contentSize.width) + chips.fittingSize.height + 20
+    }
+
+    deinit { featuredTask?.cancel() }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        resizeHeader()
+    }
+
+    private func resizeHeader() {
+        let height = headerHeight
+        if abs(layout.headerReferenceSize.height - height) > 0.5 {
+            layout.headerReferenceSize = NSSize(width: 1, height: height)
+        }
+    }
 
     override func loadView() {
         view = FlippedView()
@@ -44,11 +61,17 @@ final class ExploreViewController: NSViewController, NSCollectionViewDelegate {
                                 withIdentifier: ContainerSupplementaryView.footerIdentifier)
 
         chips.translatesAutoresizingMaskIntoConstraints = false
+        showcase.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(showcase)
         header.addSubview(chips)
         NSLayoutConstraint.activate([
             chips.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             chips.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            chips.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            showcase.topAnchor.constraint(equalTo: header.topAnchor),
+            showcase.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            showcase.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            showcase.bottomAnchor.constraint(equalTo: chips.topAnchor),
+            chips.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -20),
         ])
         chips.onSelect = { [weak self] category in self?.model.select(category) }
         footer.onAppear = { [weak self] in self?.loadMoreIfNeeded() }
@@ -85,6 +108,16 @@ final class ExploreViewController: NSViewController, NSCollectionViewDelegate {
         super.viewDidLoad()
         coalescedChanges(of: model) { [weak self] in PageTransition.whenIdle(self) { self?.render() } }.store(in: &bag)
         render()
+        featuredTask = Task { [weak self] in
+            let cached = HomeViewModel.shared.newAlbums
+            async let chart = try? MusicAPI.playlistDetail(id: FeaturedMusicView.chartID, limit: 6)
+            async let weekly = try? MusicAPI.highQualityPlaylists(limit: 4)
+            let albums = cached.isEmpty ? (try? await MusicAPI.newAlbums(limit: 4)) ?? [] : cached
+            let (ranking, picks) = await (chart, weekly)
+            guard !Task.isCancelled, let self else { return }
+            self.showcase.populate(albums: albums, ranking: ranking, playlists: picks?.playlists ?? [])
+            self.resizeHeader()
+        }
         if model.playlists.isEmpty, model.toplists.isEmpty {
             Task { [weak self] in await self?.model.loadMore() }
         }
@@ -172,6 +205,170 @@ private final class ExploreFooterView: FlippedView {
     override func layout() {
         super.layout()
         spinner.frame = NSRect(x: (bounds.width - 16) / 2, y: 20, width: 16, height: 16)
+    }
+}
+
+/// The shelves share the grid's scrolling document and reuse its card actions.
+private final class FeaturedMusicView: FlippedView {
+    static let chartID = 3_778_678
+    private let heading = NSTextField.label(String(localized: "精选"), font: MusicPageTypography.title)
+    private let albumTitle = NSTextField.label(String(localized: "新专辑"), font: SectionHeaderView.titleFont)
+    private let chartTitle = NSTextField.label(String(localized: "热门歌曲"), font: SectionHeaderView.titleFont)
+    private let weeklyTitle = NSTextField.label(String(localized: "本周推荐"), font: SectionHeaderView.titleFont)
+    private let categoryTitle = NSTextField.label(String(localized: "歌单分类"), font: SectionHeaderView.titleFont)
+    private var albums: [CoverCardView] = []
+    private var playlists: [CoverCardView] = []
+    private var songs: [FeaturedSongButton] = []
+    private var cardSide: CGFloat = 0
+    private let gap: CGFloat = 16
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        for label in [heading, albumTitle, chartTitle, weeklyTitle, categoryTitle] {
+            label.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(label)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func populate(albums: [AlbumSummary], ranking: MusicAPI.PlaylistDetailResponse?, playlists: [PlaylistSummary]) {
+        func card(_ model: CoverCardModel) -> CoverCardView {
+            let view = CoverCardView()
+            view.configure(with: model)
+            addSubview(view)
+            return view
+        }
+        self.albums = albums.prefix(4).map {
+            card(.album($0, subtitle: $0.artistName, playable: true, titleLines: 1, idPrefix: "featured-album"))
+        }
+        self.playlists = playlists.prefix(4).map {
+            card(.playlist($0, showsPlayCount: false, titleLines: 2, idPrefix: "featured-weekly"))
+        }
+        let tracks = Array((ranking?.playlist.tracks ?? []).prefix(6))
+        let privileges = Dictionary((ranking?.privileges ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        songs = tracks.enumerated().map { index, track in
+            let row = FeaturedSongButton(track: track, rank: index + 1)
+            row.onPress = {
+                let state = DownloadManager.shared.trackState(for: track.id)
+                let queue = TrackPlayabilityResolver.playable(tracks, privileges: privileges)
+                TrackActions.play(track, needsNetwork: state.needsNetwork,
+                                  isPlayable: queue.contains { $0.id == track.id }) {
+                    PlayerService.shared.play(tracks: queue, source: .playlist(FeaturedMusicView.chartID), startAt: track)
+                }
+            }
+            addSubview(row)
+            return row
+        }
+        cardSide = 0
+        needsLayout = true
+    }
+
+    private func side(for width: CGFloat) -> CGFloat {
+        max(1, floor((width - 2 * Theme.Layout.contentInset - 3 * gap) / 4))
+    }
+
+    private var sectionHeight: CGFloat { SectionHeaderView.height + 12 }
+    private var songRows: Int { (songs.count + 1) / 2 }
+    private var titleHeight: CGFloat { Theme.Layout.pageTopPadding + 54 }
+
+    func height(for width: CGFloat) -> CGFloat {
+        let side = side(for: width)
+        var h = titleHeight + sectionHeight
+        if !albums.isEmpty {
+            h += sectionHeight + CoverCardView.height(size: side, titleLines: 1, hasSubtitle: true) + 24
+        }
+        if !songs.isEmpty { h += sectionHeight + CGFloat(songRows) * 56 + 24 }
+        if !playlists.isEmpty {
+            h += sectionHeight + CoverCardView.height(size: side, titleLines: 2, hasSubtitle: false) + 24
+        }
+        return h
+    }
+
+    override func layout() {
+        super.layout()
+        let inset = Theme.Layout.contentInset
+        let width = max(0, bounds.width - inset * 2)
+        let side = side(for: bounds.width)
+        heading.frame = NSRect(x: inset, y: Theme.Layout.pageTopPadding, width: width, height: 38)
+        var y = titleHeight
+        func section(_ label: NSTextField) {
+            label.frame = NSRect(x: inset, y: y, width: width, height: SectionHeaderView.height)
+            y += sectionHeight
+        }
+        func shelf(_ label: NSTextField, _ cards: [CoverCardView], subtitles: Bool) {
+            label.isHidden = cards.isEmpty
+            guard !cards.isEmpty else { return }
+            section(label)
+            let h = CoverCardView.height(size: side, titleLines: subtitles ? 1 : 2, hasSubtitle: subtitles)
+            for (index, card) in cards.enumerated() {
+                if side != cardSide, let model = card.model { card.configure(with: model, size: side) }
+                card.frame = NSRect(x: inset + CGFloat(index) * (side + gap), y: y, width: side, height: h)
+            }
+            y += h + 24
+        }
+        shelf(albumTitle, albums, subtitles: true)
+        chartTitle.isHidden = songs.isEmpty
+        if !songs.isEmpty {
+            section(chartTitle)
+            let columnWidth = max(0, floor((width - 28) / 2))
+            for (index, row) in songs.enumerated() {
+                row.frame = NSRect(x: inset + CGFloat(index / songRows) * (columnWidth + 28),
+                                   y: y + CGFloat(index % songRows) * 56, width: columnWidth, height: 56)
+            }
+            y += CGFloat(songRows) * 56 + 24
+        }
+        shelf(weeklyTitle, playlists, subtitles: false)
+        section(categoryTitle)
+        cardSide = side
+    }
+}
+
+private final class FeaturedSongButton: PressableControl {
+    private let rankLabel = NSTextField.label(font: .systemFont(ofSize: 13, weight: .semibold))
+    private let cover = ArtworkImageView(cornerRadius: 5)
+    private let song = NSTextField.label(font: .systemFont(ofSize: 13, weight: .medium))
+    private let artist = NSTextField.label(font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+    private let time = NSTextField.label(font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+                                         color: .secondaryLabelColor)
+    private let separator = NSBox()
+
+    init(track: Track, rank: Int) {
+        super.init(frame: .zero)
+        pressScale = 1
+        layer?.cornerRadius = 7
+        rankLabel.stringValue = String(rank)
+        rankLabel.alignment = .center
+        cover.url = track.album.picUrl?.resizedImageURL(128)
+        song.stringValue = track.name
+        artist.stringValue = track.artistNames
+        time.stringValue = Formatters.duration(track.duration)
+        time.alignment = .right
+        separator.boxType = .separator
+        for view in [rankLabel, cover, song, artist, time, separator] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(view)
+        }
+        setAccessibilityLabel("\(rank), \(track.name), \(track.artistNames)")
+        onHoverChange = { [weak self] active in
+            self?.layer?.backgroundColor = active ? NSColor.labelColor.withAlphaComponent(0.055).cgColor : nil
+            self?.rankLabel.textColor = active ? NativeTheme.accent : .labelColor
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let width = max(0, bounds.width - 124)
+        rankLabel.frame = NSRect(x: 0, y: 19, width: 26, height: 18)
+        cover.frame = NSRect(x: 30, y: 7, width: 42, height: 42)
+        song.frame = NSRect(x: 82, y: 10, width: width, height: 18)
+        artist.frame = NSRect(x: 82, y: 30, width: width, height: 16)
+        time.frame = NSRect(x: bounds.width - 40, y: 20, width: 36, height: 16)
+        separator.frame = NSRect(x: 82, y: 55, width: max(0, bounds.width - 82), height: 1)
     }
 }
 #endif

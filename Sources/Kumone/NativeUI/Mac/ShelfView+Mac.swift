@@ -21,7 +21,7 @@ import AppKit
 final class SectionHeaderView: NSView {
     static let titleFont: NSFont = {
         let base = NSFont.preferredFont(forTextStyle: .title2)
-        return NSFont.systemFont(ofSize: base.pointSize, weight: .semibold)
+        return NSFont.systemFont(ofSize: max(19, base.pointSize), weight: .semibold)
     }()
     static var height: CGFloat { ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 2 }
 
@@ -204,6 +204,13 @@ final class HorizontalScrollView: NSScrollView {
             // Decide once per gesture (and per plain wheel click).
             forwardsGesture = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
         }
+        if !event.hasPreciseScrollingDeltas, event.modifierFlags.contains(.shift),
+           let documentView, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+            let x = min(max(0, documentView.bounds.width - contentSize.width),
+                        max(0, contentView.bounds.minX - event.scrollingDeltaY * 24))
+            contentView.animator().setBoundsOrigin(NSPoint(x: x, y: 0))
+            return
+        }
         if forwardsGesture {
             nextResponder?.scrollWheel(with: event)
         } else {
@@ -365,7 +372,10 @@ final class ShelfView: NSView, NSCollectionViewDelegate, NSCollectionViewDelegat
         super.layout()
         guard fitsCardsToWidth, abs(bounds.width - lastWidth) > 0.5 else { return }
         lastWidth = bounds.width
-        setCardSize(Theme.Layout.fittedShelfCardSize(availableWidth: bounds.width, leadingInset: contentInset))
+        let gap = flowLayout.minimumLineSpacing
+        let usable = max(1, bounds.width - contentInset * 2)
+        let count = max(1, ((usable + gap) / (Theme.Layout.cardSize + gap)).rounded())
+        setCardSize(max(1, floor((usable + gap) / count - gap)))
     }
 }
 /// An `NSCollectionView` with orthogonal (sideways) sections: AppKit nests
@@ -388,6 +398,10 @@ final class ShelfCollectionView: NSCollectionView {
         if let scroll = view as? NSScrollView {
             if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
             if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+            // The orthogonal sections are backed by AppKit's own scroll views.
+            // Keep them transparent over the page's ambient colour.
+            if scroll.drawsBackground { scroll.drawsBackground = false }
+            if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
             scroll.horizontalScroller?.isHidden = true
             return
         }

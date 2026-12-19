@@ -1,12 +1,11 @@
-// render-app-icon.swift — the Kumone app icon, drawn with CoreGraphics so the
-// source of truth is geometry, not a bitmap.
+// Renders the iOS app icon. The macOS artwork lives in AppIcon.icon/Assets/Artwork.svg.
 //
 // Usage:
 //   xcrun --toolchain com.apple.dt.toolchain.XcodeDefault swift Scripts/render-app-icon.swift <outdir>
 //
 // Writes three 1024x1024 PNGs:
-//   Background.png  opaque vermilion gradient      -> AppIcon.icon/Assets/ (back layer)
-//   Mark.png        transparent white K            -> AppIcon.icon/Assets/ (front layer, glass)
+//   Background.png  opaque vermilion gradient (iOS background)
+//   Mark.png        transparent white K (iOS foreground)
 //   AppIcon.png     opaque composite, no alpha     -> ios/KumoneIOS/Assets.xcassets/AppIcon.appiconset/
 //
 // The K is three equal 128pt strokes with round caps; its bounding box

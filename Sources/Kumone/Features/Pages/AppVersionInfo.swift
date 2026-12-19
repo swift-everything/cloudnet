@@ -2,6 +2,12 @@ import Foundation
 
 /// The version footer of the Settings page.
 enum AppVersionInfo {
+    #if os(macOS)
+    static let name = "cloudnet"
+    #else
+    static let name = "Kumone"
+    #endif
+
     static var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
@@ -18,8 +24,8 @@ enum AppVersionInfo {
 
     static var accessibilityLabel: String {
         if let build, !build.isEmpty {
-            return "Kumone, version \(version), build \(build)"
+            return "\(name), version \(version), build \(build)"
         }
-        return "Kumone, version \(version)"
+        return "\(name), version \(version)"
     }
 }

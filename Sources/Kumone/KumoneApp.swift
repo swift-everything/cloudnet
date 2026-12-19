@@ -62,6 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installRouter()
         menuBar.start()
         PlaybackLifecycleMac.shared.start()
+        MCPServer.shared.restore()
+        SettingsManager.shared.$listeningLog.dropFirst().sinkOnMain { enabled in
+            if !enabled { ListeningHistory.shared.finish() }
+        }.store(in: &bag)
+        AccountStore.shared.$profile.map { $0?.userId }.removeDuplicates().dropFirst()
+            .sinkOnMain { _ in ListeningHistory.shared.finish() }.store(in: &bag)
 
         let controller = MainWindowController()
         mainWindowController = controller
@@ -73,8 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MCPServer.shared.stop()
         PlayerService.shared.checkpointPlayback()
         PlaybackStateStorage.flush()
+        ListeningHistory.shared.finish()
+        ListeningDatabase.shared.flush()
     }
 
     func applicationWillHide(_ notification: Notification) {
@@ -203,15 +212,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             recorder.keyDown(with: event)
             return nil
         }
-        // Outside recording, unmodified Esc closes the immersive playback page.
-        if event.window === shared?.mainWindow,
-           event.keyCode == 53,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           PlayerService.shared.showNowPlaying {
-            PlayerService.shared.showNowPlaying = false
-            return nil
+        // Close the anchored card before its enclosing player.
+        if event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+            if LyricsOptionsButton.dismissCard(in: event.window) { return nil }
+            if event.window === shared?.mainWindow, PlayerService.shared.showNowPlaying {
+                PlayerService.shared.showNowPlaying = false
+                return nil
+            }
         }
-        return ShortcutManager.shared.handleKeyEvent(event) ? nil : event
+        // Outside lyrics ⌘0 keeps its Window > Kumone meaning.
+        let lyricsVisible = event.window != nil && event.window === shared?.mainWindow
+            && shared?.mainWindowController?.shell?.isShowingLyrics == true
+        return ShortcutManager.shared.handleKeyEvent(event, lyricsVisible: lyricsVisible) ? nil : event
     }
 
     private static func applyAppearance(_ appearance: AppAppearance) {

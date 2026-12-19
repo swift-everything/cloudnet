@@ -116,6 +116,8 @@ final class PlaybackClock: ObservableObject {
 @MainActor
 final class LyricsCursor: ObservableObject {
     @Published var activeIndex: Int?
+    /// Re-anchor even when the seek stayed on the same line or in the intro.
+    let didSeek = PassthroughSubject<Void, Never>()
 }
 
 @MainActor
@@ -139,10 +141,15 @@ final class PlayerService: ObservableObject {
     @Published private(set) var autoMixQueue: [Track] = []
     @Published private(set) var playNextList: [Track] = []
     @Published private(set) var currentIndex = -1
-    @Published private(set) var currentTrack: Track?
+    @Published private(set) var currentTrack: Track? {
+        willSet { ListeningHistory.shared.finish() }
+        didSet { lastQueueEdit = nil }
+    }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet { if oldValue && !isPlaying { ListeningHistory.shared.pause() } }
+    }
     @Published private(set) var isBuffering = false
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var servedQuality: String?
@@ -198,7 +205,67 @@ final class PlayerService: ObservableObject {
     var upcomingTracks: [Track] {
         guard !activeQueue.isEmpty, currentIndex >= 0 else { return playNextList }
         let rest = activeQueue.suffix(from: min(currentIndex + 1, activeQueue.count))
-        return playNextList + Array(rest.prefix(200))
+        return playNextList + rest
+    }
+
+    // Offsets refer to occurrences in the unfiltered upcoming list.
+    private struct QueueState: Equatable {
+        let order: QueueOrder
+        let index: Int
+        let base, shuffled, mixed, inserted: [Track]
+        let committed: Bool
+    }
+    private var queueState: QueueState {
+        QueueState(order: queueOrder, index: currentIndex, base: queue, shuffled: shuffledQueue,
+                   mixed: autoMixQueue, inserted: playNextList, committed: autoMixPickCommitted)
+    }
+    private var lastQueueEdit: (before: QueueState, after: QueueState)?
+    var canUndoQueueEdit: Bool { lastQueueEdit?.after == queueState && !isFMMode }
+
+    func undoQueueEdit() {
+        guard let edit = lastQueueEdit, canUndoQueueEdit else { return }
+        lastQueueEdit = nil
+        queue = edit.before.base
+        shuffledQueue = edit.before.shuffled
+        autoMixQueue = edit.before.mixed
+        playNextList = edit.before.inserted
+        autoMixPickCommitted = edit.before.committed
+        refreshAutoMixLookahead(force: true)
+        schedulePrefetch()
+        persistState()
+    }
+
+    func editUpcoming(_ order: [Int], expected: [Track]) {
+        guard !isFMMode, expected == upcomingTracks, order != Array(expected.indices),
+              order.allSatisfy(expected.indices.contains), Set(order).count == order.count else { return }
+        let before = queueState
+        // Songs dragged ahead of inserted items join the priority queue.
+        let boundary = order.lastIndex(where: { $0 < playNextList.count }).map { $0 + 1 } ?? 0
+        let kept = Set(order.dropFirst(boundary))
+        let start = max(0, min(activeQueue.count, currentIndex + 1))
+        let changed = Array(activeQueue.prefix(start)) + order.dropFirst(boundary).map { expected[$0] }
+        var discarded: [Int: Int] = [:]
+        for i in expected.indices where i >= playNextList.count && !kept.contains(i) {
+            discarded[expected[i].id, default: 0] += 1
+        }
+        func remaining(_ list: [Track]) -> [Track] {
+            guard !discarded.isEmpty else { return list }
+            var counts = discarded
+            return list.filter { track in
+                guard let count = counts[track.id], count > 0 else { return true }
+                counts[track.id] = count - 1
+                return false
+            }
+        }
+        playNextList = order.prefix(boundary).map { expected[$0] }
+        queue = queueOrder == .listed ? changed : remaining(queue)
+        shuffledQueue = queueOrder == .shuffled ? changed : remaining(shuffledQueue)
+        autoMixQueue = queueOrder == .autoMix ? changed : remaining(autoMixQueue)
+        autoMixPickCommitted = queueOrder == .autoMix
+        lastQueueEdit = (before, queueState)
+        refreshAutoMixLookahead(force: true)
+        schedulePrefetch()
+        persistState()
     }
 
     var hasCurrentTrack: Bool { currentTrack != nil }
@@ -224,6 +291,10 @@ final class PlayerService: ObservableObject {
     private let engine = PlaybackEngine()
     private let avPlayer = AVPlayer()
     private var avItemLoaded = false
+    private var pendingAVSeek: UUID?
+    /// A scrub during resolution belongs to the incoming source, not the
+    /// previous song still sounding on the deck.
+    private var queuedSeek: TimeInterval?
     private var avEndObserver: NSObjectProtocol?
     private var avItemStatusObservation: NSKeyValueObservation?
     private var avTimeControlObservation: NSKeyValueObservation?
@@ -254,7 +325,7 @@ final class PlayerService: ObservableObject {
     /// paused or unloaded player still reports where the playhead sits.
     var livePlaybackTime: TimeInterval {
         if usesAVPlayerBackend {
-            guard avItemLoaded else { return progress }
+            guard avItemLoaded, pendingAVSeek == nil else { return progress }
             let t = avPlayer.currentTime().seconds
             return (t.isFinite && t >= 0) ? t : progress
         }
@@ -271,6 +342,8 @@ final class PlayerService: ObservableObject {
 
     private func invalidateTrackPreparation() {
         resolveGeneration += 1
+        pendingAVSeek = nil
+        queuedSeek = nil
         sourceTask?.cancel()
         sourceTask = nil
         pendingAudioResourceLoader?.cancel()
@@ -464,9 +537,13 @@ final class PlayerService: ObservableObject {
                 // with the mode off it is one optional test, and with it on
                 // there is no second timer to own.
                 self.updateAutoMixPick()
-                guard self.isPlaying, self.isCurrentSourceLoaded, !self.isScrubbing else { return }
+                guard self.isPlaying, self.isCurrentSourceLoaded, self.pendingAVSeek == nil else { return }
                 let seconds = self.livePlaybackTime
                 guard seconds.isFinite else { return }
+                // Audio continues while the drag preview owns the thumb.
+                self.updateLyricsCursor(at: seconds)
+                guard !self.isScrubbing else { return }
+                if !self.isBuffering { ListeningHistory.shared.sample(seconds, player: self) }
                 if self.usesAVPlayerBackend,
                    let itemDuration = self.avPlayer.currentItem?.duration.seconds,
                    itemDuration.isFinite, itemDuration > 0,
@@ -477,10 +554,6 @@ final class PlayerService: ObservableObject {
                     }
                 }
                 self.updateGaplessPrefetch(at: seconds)
-
-                // Lyrics need this cadence to stay in sync; the cursor itself
-                // only publishes when the line actually changes.
-                self.updateLyricsCursor(at: seconds)
 
                 // The scrubber does not. Publishing the position every tick
                 // re-renders it — and SwiftUI rebuilds the display list for the
@@ -618,11 +691,17 @@ final class PlayerService: ObservableObject {
             addToPlayNext(track)
             return
         }
-        queue.append(track)
+        appendUpcoming([track])
+    }
+
+    /// One publish, prefetch and persistence pass for a batch. Never autoplays.
+    func appendUpcoming(_ tracks: [Track]) {
+        guard !tracks.isEmpty, currentTrack != nil, !isFMMode, !activeQueue.isEmpty else { return }
+        queue.append(contentsOf: tracks)
         switch queueOrder {
         case .listed: break
-        case .shuffled: shuffledQueue.append(track)
-        case .autoMix: autoMixQueue.append(track)
+        case .shuffled: shuffledQueue.append(contentsOf: tracks)
+        case .autoMix: autoMixQueue.append(contentsOf: tracks)
         }
         ToastCenter.shared.show(String(localized: "已添加到播放队列"))
         schedulePrefetch()
@@ -676,6 +755,7 @@ final class PlayerService: ObservableObject {
     }
 
     func next() {
+        ListeningHistory.shared.markSkip()
         // **Next during a hand-over lands on the incoming track, through the
         // hand-over.** Two cases, and neither of them is the hard cut this
         // used to be.
@@ -732,10 +812,23 @@ final class PlayerService: ObservableObject {
         }
     }
 
-    /// `completion` runs once the playhead is at `seconds`. The engine seeks
-    /// synchronously, so it runs before this returns — the parameter exists for
-    /// the AVPlayer-shaped call sites in the UI.
-    func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+    private func publishSeek(_ seconds: TimeInterval) {
+        progress = seconds
+        updateLyricsCursor(at: seconds)
+        lyricsCursor.didSeek.send()
+        NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+    }
+
+    func seek(to requested: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+        guard requested.isFinite, currentTrack != nil else { completion?(); return }
+        let seconds = max(0, min(requested, duration > 0 ? duration : requested))
+        guard isCurrentSourceLoaded else {
+            queuedSeek = seconds
+            publishSeek(seconds)
+            persistState()
+            completion?()
+            return
+        }
         // An armed/overlapping hand-over is anchored to the old timeline —
         // cancel it, seek, then re-arm from the prefetched file.
         //
@@ -754,10 +847,9 @@ final class PlayerService: ObservableObject {
         // the race to its own splice. `reconcileParkedPrerender` decides after
         // the re-arm, on the signature, and drops it if the seam really moved.
         if usesAVPlayerBackend {
-            let generation = resolveGeneration
-            progress = seconds
-            updateLyricsCursor(at: seconds)
-            NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+            let token = UUID()
+            pendingAVSeek = token
+            publishSeek(seconds)
             if !Self.gaplessPrefetchReady(position: seconds, duration: duration) {
                 schedulePrefetch()
             } else {
@@ -766,23 +858,29 @@ final class PlayerService: ObservableObject {
             let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
             avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.usesAVPlayerBackend, generation == self.resolveGeneration else {
-                        completion?()
-                        return
-                    }
-                    NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0)
+                    defer { completion?() }
+                    guard let self, self.usesAVPlayerBackend, self.pendingAVSeek == token else { return }
+                    self.pendingAVSeek = nil
+                    // An interrupted or clamped seek may have landed elsewhere.
+                    let landed = self.livePlaybackTime
+                    self.progress = landed
+                    self.updateLyricsCursor(at: landed)
+                    NowPlayingManager.shared.updateElapsed(landed, rate: self.isPlaying ? 1 : 0)
                     self.persistState()
-                    completion?()
                 }
             }
             return
         }
         let wasArmed = transitionArmed
         if wasArmed { disarmTransition(keepingPrerender: true) }
-        progress = seconds
-        updateLyricsCursor(at: seconds)
-        engine.seek(deck: activeDeck, to: seconds)
-        NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+        let mirror = hasLocalFile ? nil : currentLocalURL
+        if let fileDuration = engine.seek(deck: activeDeck, to: seconds, completedStream: mirror) {
+            hasLocalFile = true
+            deckFiles[activeDeck] = mirror
+            duration = fileDuration
+            if let currentTrack { NowPlayingManager.shared.updateMetadata(for: currentTrack, duration: fileDuration) }
+        }
+        publishSeek(seconds)
         if !SettingsManager.shared.automixEnabled {
             if !Self.gaplessPrefetchReady(position: seconds, duration: duration) {
                 // Seeking back out of the tail withdraws unused preparation.
@@ -841,7 +939,7 @@ final class PlayerService: ObservableObject {
     }
 
     func setQueueOrder(_ order: QueueOrder) {
-        guard !isFMMode, queueOrder != order else { return }
+        guard !isFMMode, queueOrder != order, order != .autoMix || autoMixOrderAvailable else { return }
         let current = currentTrack
         queueOrder = order
         syncQueueOrderSelector()
@@ -869,8 +967,12 @@ final class PlayerService: ObservableObject {
     }
 
     func cycleRepeatMode() {
-        guard !isFMMode else { return }
-        repeatMode = repeatMode.next
+        setRepeatMode(repeatMode.next)
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) {
+        guard !isFMMode, mode != repeatMode else { return }
+        repeatMode = mode
         // Repeat-one forbids auto hand-overs; the other modes change what
         // comes after the final queue entry.
         schedulePrefetch()
@@ -928,28 +1030,9 @@ final class PlayerService: ObservableObject {
     /// Removes the row itself: a repeated song leaves the occurrence the
     /// listener chose, not its first one, so the current index stays put.
     func removeUpcoming(at index: Int, matching trackID: Int) {
-        guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
-        switch selected.origin {
-        case .inserted(let offset): playNextList.remove(at: offset)
-        case .queue(let offset): removeQueueRow(at: offset, trackID: selected.track.id)
-        case .fm: return
-        }
-    }
-
-    /// The row sits after the current index in the active order; the other
-    /// orders drop one copy of the same song so all stay the same length.
-    private func removeQueueRow(at offset: Int, trackID: Int) {
-        switch queueOrder {
-        case .listed: queue.remove(at: offset)
-        case .shuffled: shuffledQueue.remove(at: offset)
-        case .autoMix: autoMixQueue.remove(at: offset)
-        }
-        if queueOrder != .listed, let idx = queue.firstIndex(where: { $0.id == trackID }) { queue.remove(at: idx) }
-        if queueOrder != .shuffled, let idx = shuffledQueue.firstIndex(where: { $0.id == trackID }) { shuffledQueue.remove(at: idx) }
-        if queueOrder != .autoMix, let idx = autoMixQueue.firstIndex(where: { $0.id == trackID }) { autoMixQueue.remove(at: idx) }
-        // The chain may have been planning around the track that just left.
-        refreshAutoMixLookahead(force: true)
-        schedulePrefetch()
+        let tracks = upcomingTracks
+        guard tracks.indices.contains(index), tracks[index].id == trackID else { return }
+        editUpcoming(tracks.indices.filter { $0 != index }, expected: tracks)
     }
 
     /// The row at `index` of `upcomingTracks`, if it still shows `trackID`.
@@ -1058,6 +1141,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func handleItemEnded() {
+        ListeningHistory.shared.finish(completed: true)
         scrobbleIfNeeded(completed: true)
 
         if sleepTimer.consumeEndOfCurrentTrack() {
@@ -1427,7 +1511,7 @@ final class PlayerService: ObservableObject {
 
         engine.stop(deck: activeDeck)
         deckFiles[activeDeck] = nil
-        deckLoaded = true
+        deckLoaded = false
         hasLocalFile = false
 
         if !resolved.isTrial {
@@ -1455,10 +1539,15 @@ final class PlayerService: ObservableObject {
                 deckFiles[activeDeck] = local
                 currentLocalURL = local
                 persistCurrentLyricsSidecar()
-                engine.play(deck: activeDeck, from: 0)
-                isPlaying = true
-                AudioSpectrum.shared.markTapped()
-                scrobbleStartIfNeeded(track)
+                deckLoaded = true
+                if isPlaying {
+                    engine.play(deck: activeDeck, from: queuedSeek ?? 0)
+                    AudioSpectrum.shared.markTapped()
+                    scrobbleStartIfNeeded(track)
+                } else {
+                    enginePaused = false
+                }
+                queuedSeek = nil
                 duration = fileDuration
                 NowPlayingManager.shared.updateMetadata(for: track, duration: fileDuration)
                 ensureCurrentAnalysis(key: key, fileURL: local)
@@ -1484,10 +1573,15 @@ final class PlayerService: ObservableObject {
         isBuffering = true
         engine.startStreaming(from: resolved.url, formatHint: key.fileExtension,
                               writingTo: partURL, on: activeDeck)
-        engine.play(deck: activeDeck, from: 0)
-        isPlaying = true
-        AudioSpectrum.shared.markTapped()
-        scrobbleStartIfNeeded(track)
+        deckLoaded = true
+        if isPlaying {
+            engine.play(deck: activeDeck, from: queuedSeek ?? 0)
+            AudioSpectrum.shared.markTapped()
+            scrobbleStartIfNeeded(track)
+        } else {
+            enginePaused = false
+        }
+        queuedSeek = nil
 
         if let time = resolved.durationMS, time > 0 {
             duration = TimeInterval(time) / 1000
@@ -2894,6 +2988,7 @@ final class PlayerService: ObservableObject {
         // A hand-over is an automatic advance, and the outgoing download is done.
         releaseOfflineLease()
         currentWasAdvanced = true
+        ListeningHistory.shared.finish(completed: true)
         scrobbleIfNeeded(completed: true)
         scrobbled = false
         consecutiveFailures = 0
@@ -3451,8 +3546,10 @@ final class PlayerService: ObservableObject {
         currentLocalURL = lease == nil ? url : nil
         isBuffering = false
         duration = fileDuration
+        let start = queuedSeek ?? min(position, max(0, fileDuration - 1))
+        queuedSeek = nil
         if isPlaying {
-            engine.play(deck: activeDeck, from: min(position, max(0, fileDuration - 1)))
+            engine.play(deck: activeDeck, from: start)
             AudioSpectrum.shared.markTapped()
             scrobbleStartIfNeeded(track)
         } else {
@@ -3580,6 +3677,7 @@ final class PlayerService: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
             avEndObserver = nil
         }
+        pendingAVSeek = nil
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         avItemLoaded = false
@@ -3758,15 +3856,18 @@ final class PlayerService: ObservableObject {
         offlinePlaybackLease = offlineLease
 
         applyAVPlayerOutputDevice()
+        pendingAVSeek = nil
+        avItemLoaded = false
         avPlayer.replaceCurrentItem(with: item)
         cancelResourceLoaderAndPrune(previousResourceLoader)
         if let previousOfflineLease {
             Task { try? await OfflineStore.shared.release(previousOfflineLease) }
         }
 
-        if resumeAt > 0 {
+        if resumeAt > 0 || queuedSeek != nil {
             let length = durationMS.map { TimeInterval($0) / 1000 } ?? duration
-            let targetSeconds = length > 0.1 ? min(resumeAt, length - 0.1) : resumeAt
+            let targetSeconds = queuedSeek ?? (length > 0.1 ? min(resumeAt, length - 0.1) : resumeAt)
+            queuedSeek = nil
             let time = CMTime(seconds: max(0, targetSeconds), preferredTimescale: 600)
             _ = await avPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled, generation == resolveGeneration, usesAVPlayerBackend else {
@@ -3775,6 +3876,10 @@ final class PlayerService: ObservableObject {
         }
 
         avItemLoaded = true
+        if let latest = queuedSeek {
+            queuedSeek = nil
+            seek(to: latest)
+        }
         if !isPlaying {
             isBuffering = false
         }

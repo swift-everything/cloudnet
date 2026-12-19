@@ -72,7 +72,7 @@ final class PodcastRadioViewController: NSViewController {
             row.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
         }
         headerStack.setCustomSpacing(12, after: headerStack.arrangedSubviews[1])
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 16, left: 0, bottom: 12, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 12, right: 0))
         footer.onRetry = { [weak self] in self?.loadMore() }
         footer.onVisible = { [weak self] in self?.loadMore() }
         list.setFooter(footer)

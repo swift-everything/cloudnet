@@ -26,7 +26,13 @@ enum MusicLink: Hashable {
     /// A podcast episode.
     case program(Int)
 
+    #if os(macOS)
+    static let appScheme = "cloudnet"
+    #else
     static let appScheme = "kumone"
+    #endif
+    // Accept links copied from either app, including those shared before the rename.
+    private static let schemes = ["cloudnet", "kumone"]
 
     var id: Int {
         switch self {
@@ -67,7 +73,7 @@ enum MusicLink: Hashable {
     init?(url: URL) {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased() else { return nil }
-        if scheme == Self.appScheme {
+        if Self.schemes.contains(scheme) {
             // kumone://playlist/123: the page is the host.
             guard let host = components.host,
                   let link = Self.link(pages: [host] + Self.segments(components.path),
@@ -121,7 +127,7 @@ enum MusicLink: Hashable {
 
     // MARK: - Private
 
-    /// Every http(s) or kumone link in `text`, in order.
+    /// Every http(s) or app link in `text`, in order.
     private static func links(in text: String) -> [URL] {
         var found: [(offset: Int, url: URL)] = []
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
@@ -132,7 +138,7 @@ enum MusicLink: Hashable {
             }
         }
         // The detector skips custom schemes.
-        let pattern = "\(appScheme)://[A-Za-z0-9/?=&_.%-]+"
+        let pattern = "(?:\(schemes.joined(separator: "|")))://[A-Za-z0-9/?=&_.%-]+"
         if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
             let range = NSRange(text.startIndex..., in: text)
             for match in regex.matches(in: text, range: range) {

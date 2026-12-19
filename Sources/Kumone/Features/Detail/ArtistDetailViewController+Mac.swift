@@ -63,7 +63,7 @@ final class ArtistDetailViewController: NSViewController {
         }
         for section in [headerSlot, songsHeaderRow] as [NSView] { addSection(section, to: headerStack) }
         for section in [albumsShelf, epsShelf, similarShelf] as [NSView] { addSection(section, to: footerStack) }
-        list.setHeader(headerStack, insets: NSEdgeInsets(top: 16, left: 0, bottom: 26, right: 0))
+        list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 26, right: 0))
         list.setFooter(footerStack, insets: NSEdgeInsets(top: 26, left: 0, bottom: 26, right: 0))
 
         let artistID = model.artistID

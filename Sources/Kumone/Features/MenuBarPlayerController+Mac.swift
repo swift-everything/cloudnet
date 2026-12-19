@@ -27,7 +27,7 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
             .store(in: &bag)
         PlayerService.shared.$currentTrack
             .sinkOnMain { [weak self] track in
-                self?.statusItem?.button?.toolTip = track.map { "\($0.name) — \($0.artistNames)" } ?? "Kumone"
+                self?.statusItem?.button?.toolTip = track.map { "\($0.name) — \($0.artistNames)" } ?? AppVersionInfo.name
             }
             .store(in: &bag)
     }
@@ -38,8 +38,8 @@ final class MenuBarPlayerController: NSObject, NSPopoverDelegate {
             item.behavior = .removalAllowed
             if let button = item.button {
                 button.image = MenuBarIcon.image
-                button.setAccessibilityLabel("Kumone")
-                button.toolTip = PlayerService.shared.currentTrack.map { "\($0.name) — \($0.artistNames)" } ?? "Kumone"
+                button.setAccessibilityLabel(AppVersionInfo.name)
+                button.toolTip = PlayerService.shared.currentTrack.map { "\($0.name) — \($0.artistNames)" } ?? AppVersionInfo.name
                 button.target = self
                 button.action = #selector(togglePopover(_:))
             }
@@ -373,7 +373,7 @@ enum MacShellDebugHooks {
                 host.view.wantsLayer = true
                 host.view.layer?.backgroundColor = NSColor(red: 0.18, green: 0.12, blue: 0.14, alpha: 1).cgColor
                 let toggle = RegularColumnSwitchView()
-                toggle.selection = .comments
+                toggle.update(selection: .comments, comments: true, queue: true)
                 toggle.frame = NSRect(origin: NSPoint(x: 24, y: 12), size: toggle.intrinsicContentSize)
                 host.view.addSubview(toggle)
                 let comments = SongCommentsViewController(track: track, style: .embedded)

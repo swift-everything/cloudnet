@@ -3,7 +3,7 @@
 //
 // - `CoverCardView`: a square cover (8pt continuous radius, 0.08 hairline)
 //   with the title (13pt medium, `titleLines`) and an optional subtitle
-//   (11pt secondary) under it; a ▶︎ play-count badge, an optional caption over
+//   (12pt secondary) under it; a ▶︎ play-count badge, an optional caption over
 //   a darkened bottom edge (toplists), and the 40pt accent play button that
 //   springs in on hover when the model has a `play` action. A click opens the
 //   model's `destination` through `AppRouter`. Use `configure(with:size:)`;
@@ -15,9 +15,9 @@ import AppKit
 
 final class CoverCardView: PressableControl {
     static let titleFont = NSFont.systemFont(ofSize: 13, weight: .medium)
-    static let subtitleFont = NSFont.systemFont(ofSize: 11)
+    static let subtitleFont = NSFont.systemFont(ofSize: 12)
     static let titleLineHeight: CGFloat = 16
-    static let subtitleLineHeight: CGFloat = 14
+    static let subtitleLineHeight: CGFloat = 15
     static let spacing: CGFloat = 8
 
     /// Height of a card of any width: cover, title lines, subtitle.

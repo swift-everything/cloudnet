@@ -437,9 +437,9 @@ enum MusicAPI {
         let privileges: [TrackPrivilege]?
     }
 
-    static func playlistDetail(id: Int) async throws -> PlaylistDetailResponse {
+    static func playlistDetail(id: Int, limit: Int = 100_000) async throws -> PlaylistDetailResponse {
         try await eapi(PlaylistDetailResponse.self, "/v6/playlist/detail",
-                       ["id": id, "n": 100_000, "s": 8])
+                       ["id": id, "n": limit, "s": 8])
     }
 
     struct PlaylistBrief: Decodable {

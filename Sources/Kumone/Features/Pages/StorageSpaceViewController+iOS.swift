@@ -113,7 +113,7 @@ final class StorageSpaceViewController: SettingsListController {
             }))
         capacity.extraSignature = "\(snapshot?.device?.total ?? -1)/\(snapshot?.device?.available ?? -1)/\(snapshot?.appBytes ?? -1)/\(snapshot?.device == nil && model.isLoading)"
 
-        let totalTitle = snapshot?.partial == true ? String(localized: "已统计的 Kumone 占用") : String(localized: "Kumone 占用")
+        let totalTitle = snapshot?.partial == true ? String(localized: "已统计的 \(AppVersionInfo.name) 占用") : String(localized: "\(AppVersionInfo.name) 占用")
         var total = SettingsRow(id: "total", title: totalTitle, kind: .custom(
             reuseKey: "total",
             make: { StorageTotalRowView() },

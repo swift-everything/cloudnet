@@ -2,26 +2,34 @@
 import AppKit
 import Combine
 
-/// Sidebar geometry (`MacSidebarShell`): a fixed panel at the window's
-/// leading edge with the page lying over it.
+/// Sidebar geometry and motion shared with the page column.
 enum SidebarMetrics {
-    /// Liquid Glass floats inside the window; earlier sidebars meet its edges.
-    static var inset: CGFloat {
+    // Keep the navigation column fixed as the glass moves closer to the window.
+    static var glassInset: CGFloat {
+        if #available(macOS 26.0, *) { return 3 }
+        return 0
+    }
+    static var contentInset: CGFloat {
         if #available(macOS 26.0, *) { return 8 }
         return 0
     }
-    /// From the window's leading edge to the page's while the sidebar is
-    /// open. The extra `inset` is the gutter between the floating glass panel
-    /// and the page, so the page does not cover it (#229).
-    static var span: CGFloat { Theme.Layout.sidebarWidth + 2 * inset }
-    static var panelRadius: CGFloat {
-        if #available(macOS 26.0, *) { return 16 }
-        return 0
+    static let widthKey = "settings.macSidebarWidth"
+    static let minimumWidth: CGFloat = 184
+    static let maximumWidth: CGFloat = 380
+    static let minimumPageWidth: CGFloat = 700
+
+    static func contentWidth(_ preferred: CGFloat, in windowWidth: CGFloat, style: MacSidebarStyle) -> CGFloat {
+        let padding = style == .floatingGlass ? 2 * contentInset : 0
+        let limit = min(maximumWidth, windowWidth - minimumPageWidth - padding)
+        return max(minimumWidth, min(preferred.rounded(), limit))
     }
-    /// From the page's leading edge to its title.
-    static let titleInset: CGFloat = 20
-    /// Align the back chevron with the system detail-column navigation.
-    static let navigationInset: CGFloat = 14
+    static let panelRadius: CGFloat = 13
+    /// From the page's leading edge to its title (matches page content grid).
+    static let titleInset: CGFloat = Theme.Layout.contentInset
+    /// Optical leading inset for the rounded 36pt search capsule relative to `titleInset`.
+    static let searchInset: CGFloat = Theme.Layout.contentInset - 5
+    /// Align the back chevron tip with the title and page content line.
+    static let navigationInset: CGFloat = 16
     /// From the toggle to the title, when the page runs under the toggle.
     static let titleGapAfterToggle: CGFloat = 14
     /// Quick, settling without overshoot.
@@ -29,11 +37,8 @@ enum SidebarMetrics {
     static let slideDuration: TimeInterval = 0.28
 }
 
-/// The main window's content: the fixed sidebar panel, and the page column
-/// over it whose leading edge slides when the sidebar is shown or hidden.
-/// The page column carries the navigation stack, the title band, the
-/// ambient tint, the floating player bar and the right-hand panels; the
-/// now-playing page and toasts lie over everything.
+/// One stationary backdrop spans the window. Both columns slide over it,
+/// with the now-playing page and toasts above them.
 @MainActor
 final class MainShellViewController: NSViewController {
     weak var windowChrome: MainWindowController? {
@@ -42,10 +47,15 @@ final class MainShellViewController: NSViewController {
 
     private let sidebar = SidebarViewController()
     private let sidebarPanel: SidebarPanelView
+    private let divider = SidebarResizeHandle()
+    private var preferredSidebarWidth: CGFloat = {
+        let width = UserDefaults.standard.double(forKey: SidebarMetrics.widthKey)
+        return width > 0 ? width : Theme.Layout.sidebarWidth
+    }()
     private let pageColumn = PageColumnView()
     private let stack = PageStackController()
     private let band = PageTitleBand()
-    private let ambient = AmbientTintView()
+    private let shellAmbient = AmbientTintView()
     private let playerBar = PlayerBarView()
     private let panels = PlayerPanelHost()
     private let nowPlaying = NowPlayingOverlay()
@@ -61,8 +71,30 @@ final class MainShellViewController: NSViewController {
     private var slideEnd: DispatchWorkItem?
     private var toggleTrailingEdge: CGFloat = 0
     private var selection: SidebarItem = .home
+    private var recentPages: [(SidebarItem, NSViewController, Int?)] = []
+    private var memoryPressure: DispatchSourceMemoryPressure?
+
+    private func switchRoot(to item: SidebarItem) {
+        let cached = recentPages.first { $0.0 == item && (item != .likedSongs || $0.2 == account.likedSongsPlaylist?.id) }
+        recentPages.removeAll { $0.0 == item || $0.0 == selection }
+        if let root = stack.rootController, selection != .fm {
+            recentPages.insert((selection, root, likedSongsRootID), at: 0)
+            if recentPages.count > 3 { recentPages.removeLast() }
+        }
+        selection = item
+        sidebar.setSelection(item)
+        if let cached {
+            likedSongsRootID = cached.2
+            stack.setRoot(cached.1)
+        } else {
+            stack.setRoot(rootController(for: item))
+        }
+    }
+    private var gradientBinding: AnyCancellable?
+    private var appliedSidebarStyle: MacSidebarStyle = SettingsManager.shared.macSidebarStyle
     private var likedSongsRootID: Int?
     private var nowPlayingChromeTask: Task<Void, Never>?
+    private let appliedTopInsets = NSMapTable<NSScrollView, NSNumber>.weakToStrongObjects()
     private var bag = CancellableBag()
 
     private var player: PlayerService { .shared }
@@ -88,14 +120,26 @@ final class MainShellViewController: NSViewController {
         super.viewDidLoad()
         addChild(sidebar)
         addChild(stack)
+        view.addSubview(shellAmbient)
         view.addSubview(sidebarPanel)
         view.addSubview(pageColumn)
+        view.addSubview(divider)
+        divider.onResize = { [weak self] width, finished in
+            guard let self, self.isSidebarOpen, !self.isSliding, !self.player.showNowPlaying else { return }
+            let target = SidebarMetrics.contentWidth(width, in: self.view.bounds.width, style: self.appliedSidebarStyle)
+            if self.preferredSidebarWidth != target {
+                self.preferredSidebarWidth = target
+                self.view.needsLayout = true
+            }
+            if finished { UserDefaults.standard.set(target, forKey: SidebarMetrics.widthKey) }
+        }
         pageColumn.addSubview(stack.view)
-        pageColumn.addSubview(ambient)
         pageColumn.addSubview(band)
         pageColumn.addSubview(playerBar)
         pageColumn.addSubview(panels)
         pageColumn.onLayout = { [weak self] in self?.layoutPageColumn() }
+        nowPlaying.source = playerBar.transitionSource
+        nowPlaying.thumbnail = { [weak playerBar] in playerBar?.transitionArtwork }
         nowPlaying.install(in: view)
         view.addSubview(toasts)
 
@@ -107,6 +151,7 @@ final class MainShellViewController: NSViewController {
 
         stack.setRoot(rootController(for: selection))
         sidebar.setSelection(selection)
+        applySidebarStyle(settings.macSidebarStyle)
         observe()
         start()
     }
@@ -114,7 +159,6 @@ final class MainShellViewController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         alerts.window = view.window
-        band.windowDidChange()
         stackDidChange()
     }
 
@@ -125,14 +169,33 @@ final class MainShellViewController: NSViewController {
         return max(0, window.frame.height - window.contentLayoutRect.height)
     }
 
-    private var pageLeading: CGFloat { isSidebarOpen ? SidebarMetrics.span : 0 }
+    private var sidebarWidth: CGFloat {
+        SidebarMetrics.contentWidth(preferredSidebarWidth, in: view.bounds.width, style: appliedSidebarStyle)
+    }
+
+    private var activeSidebarSpan: CGFloat {
+        sidebarWidth + (appliedSidebarStyle == .floatingGlass ? 2 * SidebarMetrics.contentInset : 0)
+    }
+
+    private func sidebarFrame(in bounds: NSRect) -> NSRect {
+        let inset = appliedSidebarStyle == .floatingGlass ? SidebarMetrics.glassInset : 0
+        // Keep the trailing edge aligned with the page throughout the slide.
+        return NSRect(x: pageLeading - activeSidebarSpan + inset, y: inset,
+                      width: activeSidebarSpan - 2 * inset, height: max(0, bounds.height - 2 * inset))
+    }
+
+    private var pageLeading: CGFloat { isSidebarOpen ? activeSidebarSpan : 0 }
 
     private func layoutShell() {
         let bounds = view.bounds
-        let inset = SidebarMetrics.inset
-        sidebarPanel.frame = NSRect(x: inset, y: inset, width: Theme.Layout.sidebarWidth,
-                                    height: max(0, bounds.height - 2 * inset))
-        sidebarPanel.contentTop = bandHeight - inset
+        shellAmbient.frame = bounds
+        let panel = sidebarFrame(in: bounds)
+        if !isSliding { sidebarPanel.frame = panel }
+        sidebarPanel.contentTop = bandHeight - panel.minY
+        divider.isHidden = isSliding || !isSidebarOpen || player.showNowPlaying
+        divider.currentWidth = sidebarWidth
+        divider.frame = NSRect(x: panel.maxX - 4, y: bandHeight,
+                                width: 10, height: max(0, bounds.height - bandHeight - 5))
         if !isSliding {
             pageColumn.frame = NSRect(x: pageLeading, y: 0,
                                       width: max(0, bounds.width - pageLeading), height: bounds.height)
@@ -145,25 +208,74 @@ final class MainShellViewController: NSViewController {
         toasts.layout(in: bounds, top: bandHeight + 12)
     }
 
-    private func layoutPageColumn() {
-        let bounds = pageColumn.bounds
-        let band = bandHeight
-        let contentWidth = slideContentWidth.map { max($0, bounds.width) } ?? bounds.width
-        stack.view.frame = NSRect(x: 0, y: band, width: contentWidth, height: max(0, bounds.height - band))
-        ambient.frame = bounds
-        self.band.frame = NSRect(x: 0, y: 0, width: bounds.width, height: band)
+    private func applySidebarStyle(_ style: MacSidebarStyle) {
+        appliedSidebarStyle = style
+        sidebarPanel.style = style
+        layoutShell()
         updateBandTitleInset()
-        let barHeight = Theme.Layout.playerBarHeight + Theme.Layout.playerBarBottomMargin
-        playerBar.frame = NSRect(x: 0, y: bounds.height - barHeight - 0, width: bounds.width, height: barHeight)
-        panels.frame = NSRect(x: 0, y: band + 12, width: bounds.width,
-                              height: max(0, bounds.height - band - 12 - (Theme.Layout.playerChromeClearance + 10)))
     }
 
-    /// Where the split view put the navigation: at the page's leading edge,
-    /// or after the toggle when the page runs under it.
+    private var currentTopClearance: CGFloat {
+        bandHeight + ((stack.topController as? SearchViewController)?.searchClearance ?? 0)
+    }
+
+    private func syncCurrentTopPageScrollChrome() {
+        syncTopPageScrollChrome(topClearance: currentTopClearance)
+    }
+
+    private func layoutPageColumn() {
+        let bounds = pageColumn.bounds
+        let topBar = bandHeight
+        let contentTop = currentTopClearance
+        let contentWidth = slideContentWidth.map { max($0, bounds.width) } ?? bounds.width
+        stack.view.frame = NSRect(x: 0, y: 0, width: contentWidth, height: bounds.height)
+        band.topBandHeight = topBar
+        band.frame = NSRect(x: 0, y: 0, width: bounds.width, height: topBar + 24)
+        updateBandTitleInset()
+        syncTopPageScrollChrome(topClearance: contentTop)
+        let barHeight = Theme.Layout.playerBarHeight + Theme.Layout.playerBarBottomMargin
+        playerBar.frame = NSRect(x: 0, y: bounds.height - barHeight - 0, width: bounds.width, height: barHeight)
+        let panelTop = contentTop + 8
+        panels.frame = NSRect(x: 0, y: panelTop, width: bounds.width,
+                              height: max(0, bounds.height - panelTop - (Theme.Layout.playerChromeClearance + 10)))
+    }
+
+    private func primaryVerticalScrollView(in root: NSView) -> NSScrollView? {
+        guard !root.isHidden else { return nil }
+        if let scroll = root as? NSScrollView, scroll.hasVerticalScroller, !(scroll is HorizontalScrollView) {
+            return scroll
+        }
+        for subview in root.subviews {
+            if let found = primaryVerticalScrollView(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private func syncTopPageScrollChrome(topClearance: CGFloat) {
+        guard let topVC = stack.topController,
+              !(topVC is FMViewController),
+              !(topVC is DownloadTasksViewController),
+              let scrollView = primaryVerticalScrollView(in: topVC.view) else {
+            return
+        }
+        let previous = CGFloat(appliedTopInsets.object(forKey: scrollView)?.doubleValue ?? 0)
+        let delta = topClearance - previous
+        if abs(delta) > 0.5 {
+            let wasAtTop = scrollView.contentView.bounds.origin.y <= -scrollView.contentInsets.top + 1
+            var insets = scrollView.contentInsets
+            insets.top += delta
+            scrollView.contentInsets = insets
+            appliedTopInsets.setObject(NSNumber(value: Double(topClearance)), forKey: scrollView)
+            if wasAtTop {
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: -insets.top))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+        }
+    }
+
     private func updateBandTitleInset() {
         let columnX = pageColumn.frame.minX
-        let wanted = max(columnX + (stack.canGoBack ? SidebarMetrics.navigationInset : SidebarMetrics.titleInset),
+        let wanted = max(columnX + SidebarMetrics.navigationInset,
                          toggleTrailingEdge + SidebarMetrics.titleGapAfterToggle)
         band.leadingInset = wanted - columnX
     }
@@ -174,19 +286,17 @@ final class MainShellViewController: NSViewController {
         updateBandTitleInset()
     }
 
-    func windowKeyStateChanged() {
-        band.windowDidChange()
-    }
+    func windowKeyStateChanged() {}
 
     // MARK: Sidebar
 
     func toggleSidebar() {
+        NotificationCenter.default.post(name: .sidebarWillToggle, object: view.window)
         isSidebarOpen.toggle()
         beginSlide()
         let target = NSRect(x: pageLeading, y: 0, width: max(0, view.bounds.width - pageLeading),
                             height: view.bounds.height)
-        if isSidebarOpen { sidebarPanel.isHidden = false }
-        sidebarPanel.alphaValue = 1
+        let sidebarTarget = sidebarFrame(in: view.bounds)
         slideContentWidth = max(pageColumn.frame.width, target.width)
         layoutPageColumn()
         stack.view.layoutSubtreeIfNeeded()
@@ -195,11 +305,14 @@ final class MainShellViewController: NSViewController {
         #endif
         MacMotion.animate(duration: SidebarMetrics.slideDuration, timing: SidebarMetrics.slideTiming, {
             pageColumn.animator().frame = target
+            sidebarPanel.animator().frame = sidebarTarget
+            sidebarPanel.animator().alphaValue = isSidebarOpen ? 1 : 0
         })
     }
 
     private func beginSlide() {
         isSliding = true
+        divider.isHidden = true
         pageColumn.isSliding = true
         sidebarPanel.allowsInteraction = false
         slideEnd?.cancel()
@@ -209,7 +322,6 @@ final class MainShellViewController: NSViewController {
             self.pageColumn.isSliding = false
             self.slideContentWidth = nil
             self.layoutPageColumn()
-            // Covered by the page while hidden; out of the way once it is.
             self.sidebarPanel.alphaValue = self.isSidebarOpen ? 1 : 0
             self.sidebarPanel.allowsInteraction = self.isSidebarOpen
             self.sidebarPanel.setAccessibilityElement(self.isSidebarOpen)
@@ -226,14 +338,39 @@ final class MainShellViewController: NSViewController {
         guard item != selection else {
             // Re-selecting the current item returns to its root.
             if stack.canGoBack { stack.setRoot(rootController(for: item)) }
+            if item == .search { (stack.topController as? SearchViewController)?.focusSearchField() }
             return
         }
-        selection = item
-        sidebar.setSelection(item)
-        stack.setRoot(rootController(for: item))
+        switchRoot(to: item)
+    }
+
+    /// Switches to the dedicated Search page (closing Now Playing if needed) and focuses its search field.
+    func focusSearch() {
+        let activate = { [weak self] in
+            guard let self else { return }
+            if let searchVC = self.stack.topController as? SearchViewController {
+                searchVC.focusSearchField()
+            } else {
+                self.select(.search)
+                DispatchQueue.main.async {
+                    (self.stack.topController as? SearchViewController)?.focusSearchField()
+                }
+            }
+        }
+        if player.showNowPlaying {
+            nowPlaying.whenDismissed(activate)
+            player.showNowPlaying = false
+        } else {
+            activate()
+        }
     }
 
     var canGoBack: Bool { stack.canGoBack }
+
+    var isShowingLyrics: Bool {
+        if player.showNowPlaying { return nowPlaying.isShowingLyrics }
+        return player.activePanel == .lyrics && LyricsFeed.shared.lyrics?.isEmpty == false
+    }
 
     #if DEBUG
     func debugSelect(_ item: SidebarItem) { select(item) }
@@ -275,16 +412,47 @@ final class MainShellViewController: NSViewController {
         presentAsSheet(LoginViewController())
     }
 
+    private func setGradient(_ colors: ArtworkColors?, intensity: Double = 1) {
+        sidebarPanel.hasGradient = colors != nil
+        sidebar.hasGradient = colors != nil
+        shellAmbient.setGradient(colors, intensity: intensity)
+    }
+
     private func stackDidChange() {
+        // Only the visible detail owns the window palette. Popping or changing
+        // tabs detaches the previous publisher even if its image loads later.
+        gradientBinding = nil
+        if let page = stack.topController as? AlbumDetailViewController {
+            gradientBinding = page.$coverImage.combineLatest(settings.$albumCoverGradient)
+                .sink { [weak self, weak page] image, enabled in
+                    guard let self, let page, self.stack.topController === page else { return }
+                    // Sample the final cover even if its preview arrived first.
+                    let colors = enabled ? image.flatMap { ArtworkPalette.album(from: $0) } : nil
+                    page.setGradientActive(colors != nil)
+                    self.setGradient(colors)
+                }
+        } else {
+            // Returning from an album picks up the latest song.
+            gradientBinding = artworkStore.$gradientColors
+                .combineLatest(settings.$showMainWindowAmbientBackground,
+                               settings.$mainWindowAmbientBackgroundIntensity)
+                .sink { [weak self] colors, enabled, intensity in
+                    self?.setGradient(enabled ? colors : nil, intensity: intensity)
+                }
+        }
         band.canGoBack = stack.canGoBack
         updateBandTitleInset()
+        pageColumn.needsLayout = true
     }
 
     private func rootController(for item: SidebarItem) -> NSViewController {
         likedSongsRootID = nil
         switch item {
         case .downloaded: return DownloadedMusicViewController()
-        case .home: return HomeViewController()
+        case .home:
+            let home = HomeViewController()
+            home.onExplore = { [weak self] in self?.select(.explore) }
+            return home
         case .explore: return ExploreViewController()
         case .fm: return FMViewController()
         case .search: return SearchViewController(query: "")
@@ -308,6 +476,18 @@ final class MainShellViewController: NSViewController {
     // MARK: Observation
 
     private func observe() {
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            self?.recentPages.removeAll()
+            self?.artworkStore.clearUpcoming()
+        }
+        memoryPressure = pressure
+        pressure.resume()
+        account.$profile.map { $0?.userId }.removeDuplicates().dropFirst()
+            .sinkOnMain { [weak self] _ in
+                self?.recentPages.removeAll()
+                self?.artworkStore.clearUpcoming()
+            }.store(in: &bag)
         player.$showNowPlaying
             .sinkDistinctOnMain { [weak self] show in self?.nowPlayingChanged(show) }
             .store(in: &bag)
@@ -317,6 +497,9 @@ final class MainShellViewController: NSViewController {
             .store(in: &bag)
         settings.$showMainWindowAmbientBackground
             .sinkDistinctOnMain { [weak self] show in self?.updateArtworkNeeded(ambient: show) }
+            .store(in: &bag)
+        settings.$macSidebarStyle
+            .sinkDistinctOnMain { [weak self] style in self?.applySidebarStyle(style) }
             .store(in: &bag)
         settings.$showDesktopLyrics
             .sinkDistinctOnMain { DesktopLyricsController.shared.sync(with: $0) }
@@ -330,7 +513,23 @@ final class MainShellViewController: NSViewController {
         NotificationCenter.default.publisher(for: .showDownloadedMusic)
             .sinkOnMain { [weak self] _ in self?.showDownloadedMusic() }
             .store(in: &bag)
+        NotificationCenter.default.publisher(for: .pageScrollVisibilityDidChange)
+            .sinkOnMain { [weak self] _ in
+                self?.syncCurrentTopPageScrollChrome()
+                self?.pageColumn.needsLayout = true
+            }
+            .store(in: &bag)
     }
+
+    #if DEBUG
+    func debugEnsureSearchRoot() -> SearchViewController? {
+        if !(stack.topController is SearchViewController) {
+            select(.search)
+        }
+        view.layoutSubtreeIfNeeded()
+        return stack.topController as? SearchViewController
+    }
+    #endif
 
     private func refreshLikedSongsRoot() {
         guard selection == .likedSongs,
@@ -340,9 +539,8 @@ final class MainShellViewController: NSViewController {
 
     private func showDownloadedMusic() {
         player.showNowPlaying = false
-        selection = .downloaded
-        sidebar.setSelection(.downloaded)
-        stack.setRoot(rootController(for: .downloaded))
+        if selection != .downloaded { switchRoot(to: .downloaded) }
+        else if stack.canGoBack { stack.setRoot(rootController(for: .downloaded)) }
     }
 
     private func updateArtworkNeeded(hasTrack: Bool? = nil, ambient: Bool? = nil) {
@@ -359,6 +557,9 @@ final class MainShellViewController: NSViewController {
         // toggle sits over the page's collapse chevron and takes its clicks.
         updateArtworkNeeded()
         DesktopLyricsController.shared.sync(with: settings.showDesktopLyrics)
+        if !KumonePaths.isOfflineUITest, settings.showHotSearch {
+            Task { @MainActor in await HotSearchStore.shared.loadIfNeeded() }
+        }
         Task { @MainActor [weak self] in
             await DownloadManager.shared.start()
             if KumonePaths.isOfflineUITest { self?.select(.downloaded) }
@@ -369,6 +570,7 @@ final class MainShellViewController: NSViewController {
     // MARK: Now playing chrome (#128)
 
     private func nowPlayingChanged(_ show: Bool) {
+        divider.isHidden = show || isSliding || !isSidebarOpen
         nowPlaying.setPresented(show, animated: true)
         applyNowPlayingChrome(initial: false, show: show)
     }
@@ -423,9 +625,8 @@ private final class ShellView: FlippedView {
     }
 }
 
-/// The page column: opaque, so it covers the sidebar as its edge slides over
-/// it. Nothing in it can be pointed at while it moves; every frame would
-/// otherwise hit-test each hover region again.
+/// Clip the page during the slide without obscuring the window gradient.
+/// Skip hover hit tests while the column moves.
 final class PageColumnView: FlippedView {
     var onLayout: (() -> Void)?
     var isSliding = false
@@ -439,11 +640,6 @@ final class PageColumnView: FlippedView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-    }
-
     override func layout() {
         super.layout()
         onLayout?()
@@ -454,14 +650,69 @@ final class PageColumnView: FlippedView {
     }
 }
 
-/// The fixed sidebar under the window buttons and toggle: Liquid Glass with
-/// a 16pt radius inset 8pt from the window on macOS 26, the `.sidebar`
-/// material with a trailing hairline before it. The list starts below the
-/// toolbar band (`contentTop`); the panel itself runs up under the band.
+/// A transparent target at the actual glass edge. Use window coordinates so
+/// moving the divider under the pointer never changes the drag origin.
+final class SidebarResizeHandle: FlippedView {
+    var currentWidth: CGFloat = Theme.Layout.sidebarWidth
+    var onResize: ((CGFloat, Bool) -> Void)?
+    private var start: (x: CGFloat, width: CGFloat)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityLabel(String(localized: "边栏"))
+        setAccessibilityOrientation(.vertical)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .columnResize)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            start = nil
+            onResize?(Theme.Layout.sidebarWidth, true)
+            return
+        }
+        start = (event.locationInWindow.x, currentWidth)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start else { return }
+        NSCursor.columnResize.set()
+        onResize?(start.width + event.locationInWindow.x - start.x, false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let start else { return }
+        self.start = nil
+        let delta = event.locationInWindow.x - start.x
+        if delta != 0 || currentWidth != start.width { onResize?(start.width + delta, true) }
+        window?.invalidateCursorRects(for: self)
+        HoverSync.schedule(window)
+    }
+
+    override func accessibilityValue() -> Any? { Int(currentWidth) }
+    override func accessibilityPerformIncrement() -> Bool { onResize?(currentWidth + 10, true); return true }
+    override func accessibilityPerformDecrement() -> Bool { onResize?(currentWidth - 10, true); return true }
+}
+
+/// The panel extends under the toolbar. Its list starts below the toolbar band.
 final class SidebarPanelView: FlippedView {
     var contentTop: CGFloat = 44 { didSet { if contentTop != oldValue { needsLayout = true } } }
     var allowsInteraction = true
-    private let background: NSView
+    var style: MacSidebarStyle = .integrated { didSet { if style != oldValue { applyStyle() } } }
+    var hasGradient = false { didSet { if hasGradient != oldValue { updateBackdrop() } } }
+    private let glassBackground: NSView?
+    private let materialBackground = NSVisualEffectView()
+    private let sidebarLight = PassthroughView()
     private let content: NSView
     private let clip = FlippedView()
     private let separator = NSBox()
@@ -471,40 +722,74 @@ final class SidebarPanelView: FlippedView {
         if #available(macOS 26.0, *), !GlassBackgroundView.forcesMaterialFallback {
             let glass = NSGlassEffectView()
             glass.cornerRadius = SidebarMetrics.panelRadius
-            background = glass
+            glassBackground = glass
         } else {
-            // The sidebar material samples the desktop, including the
-            // system's inactive appearance and contrast/transparency settings.
-            let visual = NSVisualEffectView()
-            visual.material = .sidebar
-            visual.blendingMode = .behindWindow
-            visual.state = .followsWindowActiveState
-            background = visual
+            glassBackground = nil
         }
         super.init(frame: .zero)
-        addSubview(background)
-        // The account footer paints its own material down to the panel's
-        // bottom edge; round it with the panel.
+        materialBackground.material = .sidebar
+        materialBackground.blendingMode = .behindWindow
+        materialBackground.state = .followsWindowActiveState
+        addSubview(materialBackground)
+        if let glassBackground { addSubview(glassBackground) }
+        // Lift only the backdrop. Selection, labels and icons draw above it.
+        sidebarLight.wantsLayer = true
+        sidebarLight.layer?.cornerCurve = .continuous
+        sidebarLight.layer?.backgroundColor = NSColor.white.cgColor
+        sidebarLight.isHidden = !hasGradient
+        addSubview(sidebarLight)
+        updateSidebarLight()
         clip.wantsLayer = true
         clip.layer?.masksToBounds = true
         clip.layer?.cornerCurve = .continuous
-        clip.layer?.cornerRadius = SidebarMetrics.panelRadius
         clip.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         addSubview(clip)
         clip.addSubview(content)
-        if #unavailable(macOS 26.0) {
-            separator.boxType = .separator
-            addSubview(separator)
-        }
+        separator.boxType = .separator
+        addSubview(separator)
+        applyStyle()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSidebarLight()
+    }
+
+    private func updateSidebarLight() {
+        sidebarLight.alphaValue = effectiveAppearance.isDark ? 0.04 : 0.32
+    }
+
+    private func updateBackdrop() {
+        sidebarLight.isHidden = !hasGradient
+        // A behind-window material samples the desktop instead of the cover.
+        // Leave the actual content at full contrast, including the footer.
+        materialBackground.blendingMode = hasGradient ? .withinWindow : .behindWindow
+        materialBackground.alphaValue = hasGradient ? 0.22 : 1
+        if #available(macOS 26.0, *), let glass = glassBackground as? NSGlassEffectView {
+            glass.style = hasGradient ? .clear : .regular
+        }
+    }
+
+    private func applyStyle() {
+        let useGlass = style == .floatingGlass && glassBackground != nil
+        let useIntegrated = style == .integrated
+        glassBackground?.isHidden = !useGlass
+        materialBackground.isHidden = useGlass || useIntegrated
+        sidebarLight.layer?.cornerRadius = useGlass ? SidebarMetrics.panelRadius : 0
+        clip.layer?.cornerRadius = useGlass ? SidebarMetrics.panelRadius : 0
+        separator.isHidden = useGlass || useIntegrated
+        separator.alphaValue = useIntegrated ? 0.35 : 0.6
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        background.frame = bounds
-        // Flipped view: the layer's max-Y corners are the bottom ones.
+        glassBackground?.frame = bounds
+        materialBackground.frame = bounds
+        sidebarLight.frame = bounds
         clip.frame = NSRect(x: 0, y: contentTop, width: bounds.width, height: max(0, bounds.height - contentTop))
         content.frame = clip.bounds
         separator.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
@@ -540,5 +825,8 @@ private final class LoginPromptViewController: NSViewController {
     }
 
     @objc private func login() { AppRouter.shared.openLogin() }
+}
+extension Notification.Name {
+    static let sidebarWillToggle = Notification.Name("KumoneSidebarWillToggle")
 }
 #endif

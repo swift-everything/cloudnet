@@ -93,9 +93,15 @@ final class FileFeeder: @unchecked Sendable {
     private var _health = Health()
     /// Chunks delivered under the current run; workQueue-only.
     private var delivered = 0
-    private var liveGeneration: Int {
-        get { healthLock.lock(); defer { healthLock.unlock() }; return _health.generation }
-        set { healthLock.lock(); _health.generation = newValue; healthLock.unlock() }
+    private var liveGeneration: Int { healthLock.withLock { _health.generation } }
+
+    // Invalidate queued deliveries before the worker starts preparing the
+    // new position. Otherwise a rapid seek can enqueue old PCM on a new deck.
+    private func beginGeneration() -> Int {
+        healthLock.withLock {
+            _health.generation += 1
+            return _health.generation
+        }
     }
 
     /// Publish the workQueue's counters so the engine queue can read them.
@@ -106,7 +112,6 @@ final class FileFeeder: @unchecked Sendable {
         _health.inFlight = inFlight
         _health.delivered = delivered
         _health.ended = ended
-        _health.generation = generation
         healthLock.unlock()
     }
 
@@ -144,10 +149,10 @@ final class FileFeeder: @unchecked Sendable {
     /// converted deck be cued for a splice's hand-back, where the segment's
     /// half-second identity crossfade absorbs the remainder.
     func start(from seconds: TimeInterval) {
+        let generation = beginGeneration()
         workQueue.async {
-            self.generation += 1
-            self.liveGeneration = self.generation
-            let generation = self.generation
+            guard !self.cancelled, self.liveGeneration == generation else { return }
+            self.generation = generation
             self.ended = false
             self.inFlight = 0
             self.delivered = 0
@@ -177,9 +182,9 @@ final class FileFeeder: @unchecked Sendable {
     /// This is for a cue that was set up and then not used: the splice tail that
     /// was pre-rolled and then disarmed still has the same track on the deck.
     func stop() {
+        let generation = beginGeneration()
         workQueue.async {
-            self.generation += 1
-            self.liveGeneration = self.generation
+            self.generation = generation
             self.inFlight = 0
             self.ended = false
             self.file = nil
@@ -199,10 +204,10 @@ final class FileFeeder: @unchecked Sendable {
     }
 
     func cancel() {
+        let generation = beginGeneration()
         workQueue.async {
             self.cancelled = true
-            self.generation += 1
-            self.liveGeneration = self.generation
+            self.generation = generation
             self.file = nil
             self.converter = nil
             self.syncHealth()
@@ -218,7 +223,7 @@ final class FileFeeder: @unchecked Sendable {
         let srcRate = file.processingFormat.sampleRate
         let chunkFrames = AVAudioFrameCount(srcRate / 2) // ~0.5s of source
 
-        while inFlight < maxInFlight {
+        while inFlight < maxInFlight, generation == liveGeneration {
             guard file.framePosition < file.length else {
                 // Rate conversion buffers internally; drain the tail.
                 while true {

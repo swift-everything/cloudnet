@@ -2,13 +2,8 @@
 import AppKit
 import Combine
 
-/// The immersive now-playing page (`NowPlayingView`'s regular layout — the
-/// macOS window never gets narrower than its 720pt compact breakpoint):
-/// an artwork-tinted backdrop; on the left the cover (or the vinyl stage),
-/// title and artist / album links, the scrubber and the transport; on the
-/// right the synced lyrics or the song's comments (歌词 | 评论) — nothing
-/// else, so the lyrics stay immersive. The collapse chevron sits level with
-/// the window buttons (#128); Esc closes.
+/// The player pairs the cover and playback controls with lyrics, song comments or
+/// the live queue. The three-way selector stays in the lower trailing corner.
 ///
 /// Everything that moves per frame (lyrics wipe, scrubber, vinyl) lives on
 /// layers; observers touch only the view their value drives.
@@ -22,18 +17,25 @@ final class NowPlayingViewController: NSViewController {
     // Left column
     private let artwork = NowPlayingArtworkView()
     private var turntable: TurntableView?
-    private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 21, weight: .bold), color: .white)
+    private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 17, weight: .semibold), color: .white)
     private let vipBadge = BadgeLabel(.vip)
     private let links = TrackLinksView(font: .systemFont(ofSize: 13.5), color: NSColor.white.withAlphaComponent(0.65))
     private let scrubber = NowPlayingScrubberView()
     private let transport = TransportRowView()
+    private let likeButton = NowPlayingCircleButton(symbol: "star", size: 13.5, diameter: 26)
+    private let moreButton = NowPlayingCircleButton(symbol: "ellipsis", size: 14.5, diameter: 26, weight: .bold)
+    private let volume = NowPlayingVolumeView()
+    private let windowControls = GlassBackgroundView(shape: .capsule, glassStyle: .clear)
+    private let miniButton = NowPlayingCircleButton(
+        symbol: "pip.enter", size: 16, diameter: 32)
 
     // Right column
     private let rightColumn = FlippedView()
     private let lyrics = LyricsListView(metrics: .nowPlaying)
     private let columnSwitch = RegularColumnSwitchView()
-    /// The comments' order (推荐 / 最热 / 最新), level with the switch at the
-    /// column's trailing edge; shown only on the comments page.
+    private let lyricsOptionsGlass = GlassBackgroundView(shape: .capsule, glassStyle: .clear)
+    private let lyricsOptions = LyricsOptionsButton(placement: .player)
+    private var queueHost: QueuePanelViewController?
     private let sortButton = NowPlayingCircleButton(symbol: SongCommentsContent.Sort.menuSymbol, size: 13, diameter: 32)
     private let loadingIndicator = NSProgressIndicator()
     private let instrumentalView = InstrumentalView()
@@ -42,8 +44,7 @@ final class NowPlayingViewController: NSViewController {
     private var commentsHost: SongCommentsViewController?
     private var commentsTrackID: Int?
 
-    private let collapseButton = NowPlayingCircleButton(symbol: "chevron.down", size: 14, diameter: 36,
-                                                        weight: .semibold)
+    private let collapseButton = NowPlayingCircleButton(symbol: "xmark", size: 15, diameter: 32, weight: .semibold)
 
     private var columnPage: RegularColumnPage = .lyrics
     private var track: Track?
@@ -63,12 +64,13 @@ final class NowPlayingViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         root.addSubview(backdrop)
-        for subview in [artwork, titleLabel, vipBadge, links, scrubber, transport, rightColumn, collapseButton] as [NSView] {
+        for subview in [artwork, titleLabel, vipBadge, links, likeButton, moreButton, scrubber, transport,
+                        rightColumn, lyricsOptionsGlass, columnSwitch, windowControls, volume] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             root.addSubview(subview)
         }
-        titleLabel.alignment = .center
-        for subview in [lyrics, instrumentalView, noLyricsLabel, loadingIndicator, columnSwitch, sortButton]
+        titleLabel.alignment = .left
+        for subview in [lyrics, instrumentalView, noLyricsLabel, loadingIndicator, sortButton]
             as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             rightColumn.addSubview(subview)
@@ -79,14 +81,38 @@ final class NowPlayingViewController: NSViewController {
         loadingIndicator.isDisplayedWhenStopped = false
         rightColumn.wantsLayer = true
 
-        collapseButton.fill = NSColor.white.withAlphaComponent(0.12)
-        collapseButton.tint = NSColor.white.withAlphaComponent(0.85)
+        for button in [collapseButton, miniButton] {
+            button.fill = .clear
+            button.hoverHighlight = 1
+            windowControls.contentView.addSubview(button)
+        }
+        collapseButton.toolTip = String(localized: "关闭")
+        miniButton.toolTip = String(localized: "迷你播放器")
+        miniButton.setAccessibilityLabel(miniButton.toolTip)
+        miniButton.setAccessibilityIdentifier("nowPlayingMiniPlayer")
+        miniButton.onPress = { [weak self] in
+            guard let window = self?.root.window else { return }
+            MiniPlayerWindow.present(replacing: window)
+        }
+        for button in [likeButton, moreButton] {
+            button.fill = .white.withAlphaComponent(0.16)
+            button.hoverHighlight = 1
+        }
+        likeButton.activeTint = .white
+        likeButton.onPress = { [weak self] in
+            guard let id = self?.track?.id else { return }
+            Task { await AccountStore.shared.toggleLike(trackID: id) }
+        }
+        moreButton.setAccessibilityLabel(String(localized: "更多"))
+        moreButton.toolTip = String(localized: "更多")
+        moreButton.onPress = { [weak self] in self?.showTrackMenu() }
         collapseButton.setAccessibilityLabel(String(localized: "关闭"))
         collapseButton.setAccessibilityIdentifier("chevron.down")
         collapseButton.onPress = { [weak self] in self?.close() }
 
         artwork.onPress = { [weak self] in self?.artworkPressed() }
         links.onOpenDestination = { [weak self] destination in self?.onOpenDestination?(destination) }
+        lyricsOptionsGlass.contentView.addPinned(lyricsOptions)
         columnSwitch.onChange = { [weak self] page in self?.setColumnPage(page) }
         sortButton.toolTip = String(localized: "评论排序")
         sortButton.setAccessibilityLabel(String(localized: "评论排序"))
@@ -111,9 +137,24 @@ final class NowPlayingViewController: NSViewController {
         player.showNowPlaying = false
     }
 
+    private func showTrackMenu() {
+        guard let track else { return }
+        let context = TrackMenuContext(
+            presentAddToPlaylist: { [weak self] tracks in
+                guard let self else { return }
+                AddToPlaylistController.present(tracks: tracks, from: self.root.window?.contentViewController ?? self)
+            },
+            presentComments: { [weak self] _ in self?.setColumnPage(.comments) },
+            share: { [weak self] track in self?.moreButton.presentShare(ShareLinks.url(for: track)) })
+        let menu = NSMenu(trackEntries: TrackMenuBuilder.entries(for: [track], context: context))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
     // MARK: Observation
 
     private func observe() {
+        settings.$idleControls.combineLatest(settings.$idleDelay)
+            .receive(on: RunLoop.main).sinkOnMain { [weak self] _ in self?.activity() }.store(in: &bag)
         player.$currentTrack
             .sinkOnMain { [weak self] track in
                 DispatchQueue.main.async { self?.apply(track: self?.player.currentTrack ?? track) }
@@ -129,7 +170,10 @@ final class NowPlayingViewController: NSViewController {
             .sinkDistinctOnMain { [weak self] playing in self?.apply(playing: playing) }
             .store(in: &bag)
         MainWindowVisibility.shared.$isVisible
-            .sinkDistinctOnMain { [weak self] visible in self?.turntable?.isWindowVisible = visible }
+            .sinkDistinctOnMain { [weak self] visible in
+                self?.turntable?.isWindowVisible = visible
+                self?.backdrop.isWindowVisible = visible
+            }
             .store(in: &bag)
         player.clock.$progress
             .sinkOnMain { [weak self] progress in self?.scrubber.progress = progress }
@@ -137,11 +181,17 @@ final class NowPlayingViewController: NSViewController {
         player.$duration
             .sinkDistinctOnMain { [weak self] duration in self?.scrubber.duration = duration }
             .store(in: &bag)
+        player.$servedQuality
+            .sinkDistinctOnMain { [weak self] level in self?.scrubber.showQuality(level) }
+            .store(in: &bag)
         AccountStore.shared.$likedTrackIDs
-            .sinkOnMain { [weak self] ids in self?.transport.applyLiked(ids) }
+            .sinkOnMain { [weak self] ids in self?.applyLiked(ids) }
             .store(in: &bag)
         player.$isFMMode
-            .sinkDistinctOnMain { [weak self] fm in self?.transport.isFM = fm }
+            .sinkDistinctOnMain { [weak self] fm in
+                self?.transport.isFM = fm
+                self?.updateRightColumn(animated: false)
+            }
             .store(in: &bag)
         player.$queueOrder
             .sinkDistinctOnMain { [weak self] order in self?.transport.apply(order: order) }
@@ -164,28 +214,100 @@ final class NowPlayingViewController: NSViewController {
                 self?.turntable?.artwork = image
             }
             .store(in: &bag)
-        artworkStore.$colors
-            .sinkDistinctOnMain { [weak self] colors in self?.backdrop.apply(colors, animated: true) }
+        settings.$immersiveBackground
+            .sinkDistinctOnMain { [weak self] mix in self?.backdrop.mix = mix }
+            .store(in: &bag)
+        artworkStore.$gradientColors
+            .sinkDistinctOnMain { [weak self] colors in self?.backdrop.apply(colors ?? .fallback, animated: true) }
             .store(in: &bag)
     }
 
     private func apply(track: Track?) {
         let changed = track?.id != self.track?.id
         self.track = track
-        transport.track = track
-        transport.applyLiked(AccountStore.shared.likedTrackIDs)
+        likeButton.isHidden = track == nil
+        moreButton.isHidden = track == nil
+        applyLiked(AccountStore.shared.likedTrackIDs)
         titleLabel.stringValue = track?.name ?? ""
         titleLabel.setAccessibilityLabel(track?.name)
+        titleLabel.toolTip = track?.name
         vipBadge.isHidden = track?.fee != 1
         links.update(track: track)
         turntable?.trackID = track?.id
         updateArtworkAction()
-        if changed { updateRightColumn(animated: true) }
+        updateRightColumn(animated: changed)
         root.needsLayout = true
     }
 
+    private func applyLiked(_ ids: Set<Int>) {
+        let liked = track.map { ids.contains($0.id) } ?? false
+        likeButton.crossfadeSymbol(to: liked ? "star.fill" : "star")
+        likeButton.isActive = liked
+        let label = liked ? String(localized: "取消喜欢") : String(localized: "喜欢")
+        likeButton.setAccessibilityLabel(label)
+        likeButton.toolTip = label
+    }
+
+    private var idleTimer: Timer?
+    private var hiddenMode = 0
+    func animateBackdrop(_ animation: CAAnimation) { backdrop.layer?.add(animation, forKey: "expand") }
+    var coverView: NSView? { turntable == nil ? artwork : nil }
+    var coverScale: CGFloat { artwork.currentScale }
+    func prepareCover(_ image: NSImage) {
+        artwork.setImage(image, animated: false)
+        artwork.finishReveal()
+    }
+
+    func endIdle() {
+        idleTimer?.invalidate()
+        idleTimer = nil
+        displayControls(0, animated: false)
+    }
+
+    func activity() {
+        if hiddenMode != 0 { displayControls(0, animated: true) }
+        guard view.window != nil, settings.idleControls > 0, player.isPlaying,
+              player.showNowPlaying, columnPage == .lyrics else {
+            idleTimer?.invalidate()
+            idleTimer = nil
+            return
+        }
+        let delay = Double(settings.idleDelay)
+        if let idleTimer, idleTimer.isValid {
+            idleTimer.fireDate = Date(timeIntervalSinceNow: delay)
+            return
+        }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.view.window, self.player.isPlaying,
+                      self.player.showNowPlaying, self.columnPage == .lyrics else { return }
+                if window.attachedSheet != nil || !window.isKeyWindow && NSApp.isActive || NSEvent.pressedMouseButtons != 0 {
+                    self.activity()
+                    return
+                }
+                self.displayControls(self.settings.idleControls, animated: true)
+            }
+        }
+    }
+
+    private func displayControls(_ mode: Int, animated: Bool) {
+        guard hiddenMode != mode else { return }
+        hiddenMode = mode
+        let edges: [NSView] = [windowControls, volume, columnSwitch, lyricsOptionsGlass, likeButton, moreButton]
+        let playback: [NSView] = [titleLabel, vipBadge, links, scrubber, transport]
+        let windowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            .compactMap { view.window?.standardWindowButton($0) }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated && !MacMotion.reduceMotion ? (mode == 0 ? 0.16 : 0.38) : 0
+            for control in edges + windowButtons { control.animator().alphaValue = mode == 0 ? 1 : 0 }
+            for control in playback { control.animator().alphaValue = mode == 2 ? 0 : 1 }
+        }
+    }
+
     private func apply(playing: Bool) {
+        DispatchQueue.main.async { [weak self] in self?.activity() }
         transport.isPlaying = playing
+        backdrop.isPlaying = playing
         artwork.setPlaying(playing, animated: view.window != nil)
         turntable?.isPlaying = playing
     }
@@ -249,7 +371,7 @@ final class NowPlayingViewController: NSViewController {
     /// Lyrics are loading (keep the column) or there are some.
     private var hasLyricsColumn: Bool {
         guard let feedLyrics else { return true }
-        return !feedLyrics.isEmpty
+        return !feedLyrics.isEmpty || feedLyrics.isInstrumental
     }
 
     private var commentsTrack: Track? {
@@ -259,13 +381,14 @@ final class NowPlayingViewController: NSViewController {
         return track
     }
 
-    private var hasRightColumn: Bool { hasLyricsColumn || commentsTrack != nil }
+    private var hasRightColumn: Bool { hasLyricsColumn || commentsTrack != nil || columnPage == .queue }
 
     private enum RightContent: Equatable {
-        case lyrics, instrumental, loading, comments, none
+        case lyrics, instrumental, loading, comments, queue, none
     }
 
     private var rightContent: RightContent {
+        if columnPage == .queue { return .queue }
         if columnPage == .comments, commentsTrack != nil { return .comments }
         if hasLyricsColumn {
             if let feedLyrics, !feedLyrics.isEmpty { return .lyrics }
@@ -275,26 +398,41 @@ final class NowPlayingViewController: NSViewController {
         return .none
     }
 
+    var isShowingLyrics: Bool { rightContent == .lyrics }
+
     private func setColumnPage(_ page: RegularColumnPage) {
         columnPage = page
+        activity()
         updateRightColumn(animated: true)
     }
 
     private func updateRightColumn(animated: Bool) {
         guard isViewLoaded else { return }
+        if (columnPage == .comments && commentsTrack == nil) || (columnPage == .queue && transport.isFM) {
+            columnPage = .lyrics
+        }
         let content = rightContent
-        let showsSwitch = commentsTrack != nil
-        columnSwitch.isHidden = !showsSwitch
-        columnSwitch.selection = columnPage
-        sortButton.isHidden = !(showsSwitch && content == .comments)
+        columnSwitch.update(selection: columnPage, comments: commentsTrack != nil, queue: !transport.isFM)
+        sortButton.isHidden = content != .comments
 
+        if content == .queue, queueHost == nil {
+            let host = QueuePanelViewController(style: .embedded)
+            addChild(host)
+            rightColumn.addSubview(host.view, positioned: .below, relativeTo: sortButton)
+            queueHost = host
+            fadeIn(host.view, animated: animated)
+        } else if content != .queue, let host = queueHost {
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            queueHost = nil
+        }
         if content == .comments, let track = commentsTrack {
             if commentsHost == nil || commentsTrackID != track.id {
                 removeComments()
                 let host = SongCommentsViewController(track: track, style: .embedded)
                 host.view.setAccessibilityIdentifier("regularNowPlayingComments")
                 addChild(host)
-                rightColumn.addSubview(host.view, positioned: .below, relativeTo: columnSwitch)
+                rightColumn.addSubview(host.view, positioned: .below, relativeTo: sortButton)
                 commentsHost = host
                 commentsTrackID = track.id
                 fadeIn(host.view, animated: animated)
@@ -310,7 +448,10 @@ final class NowPlayingViewController: NSViewController {
         ]
         for (view, visible) in views where view.isHidden == visible {
             view.isHidden = !visible
-            if visible { fadeIn(view, animated: animated) }
+            if visible {
+                if view === lyrics { lyrics.adoptActive() }
+                fadeIn(view, animated: animated)
+            }
         }
         if content == .loading {
             loadingIndicator.startAnimation(nil)
@@ -344,87 +485,57 @@ final class NowPlayingViewController: NSViewController {
     private func layoutPage() {
         let bounds = root.bounds
         backdrop.frame = bounds
-        collapseButton.frame = NSRect(x: bounds.width - 24 - 36, y: 8, width: 36, height: 36)
-
-        let hasRight = hasRightColumn
-        // Everything below the cover needs ~300pt; shrink the cover on
-        // short windows instead of clipping it. The band is capped and
-        // centred so a very wide window does not strand the columns (#62).
-        let artworkSize = max(120, min(340, bounds.width * 0.32, bounds.height - 300))
-        let maxBand: CGFloat = hasRight ? 1040 : 560
-        let verticalPadding: CGFloat = bounds.height < 500 ? 24 : 40
-        let bandWidth = max(0, min(maxBand, bounds.width - 96))
-        let band = NSRect(x: ((bounds.width - bandWidth) / 2).rounded(), y: verticalPadding,
-                          width: bandWidth, height: max(0, bounds.height - verticalPadding * 2))
-        let columnWidth = hasRight ? (band.width / 2).rounded(.down) : band.width
-        let left = NSRect(x: band.minX, y: band.minY, width: columnWidth, height: band.height)
-        rightColumn.isHidden = !hasRight
-        rightColumn.frame = NSRect(x: band.minX + columnWidth, y: band.minY,
-                                   width: band.width - columnWidth, height: band.height)
-        layoutLeft(in: left, artworkSize: artworkSize)
-        layoutRight()
-    }
-
-    private func layoutLeft(in column: NSRect, artworkSize: CGFloat) {
-        let contentWidth = max(0, column.width - (hasLyricsColumn ? 30 : 0))
-        let centerX = column.minX + contentWidth / 2
-        let visual: NSSize = turntable != nil ? TurntableView.stageSize(for: artworkSize)
-                                              : NSSize(width: artworkSize, height: artworkSize)
-        let titleHeight: CGFloat = 26
-        let linksHeight = links.lineHeight
-        let metaHeight = titleHeight + 5 + linksHeight
-        let controlsHeight = NowPlayingScrubberView.height + 14 + 58
-        let total = visual.height + 26 + metaHeight + 26 + controlsHeight
-        var y = (column.minY + (column.height - total) / 2).rounded()
-
-        let visualFrame = NSRect(x: (centerX - visual.width / 2).rounded(), y: y, width: visual.width, height: visual.height)
-        if let turntable {
-            turntable.discSize = artworkSize
-            turntable.frame = visualFrame
-        } else {
-            artwork.frame = visualFrame
-        }
-        y += visual.height + 26
-
-        // Title (and VIP tag) centred within 400pt.
-        let metaWidth = min(400, contentWidth)
-        let badgeWidth = vipBadge.isHidden ? 0 : vipBadge.intrinsicContentSize.width + 8
-        let titleWidth = min(titleLabel.textSize.width, max(0, metaWidth - badgeWidth))
-        let rowWidth = titleWidth + badgeWidth
-        let titleX = (centerX - rowWidth / 2).rounded()
-        titleLabel.frame = NSRect(x: titleX, y: y, width: titleWidth, height: titleHeight)
-        if !vipBadge.isHidden {
-            let size = vipBadge.intrinsicContentSize
-            vipBadge.frame = NSRect(x: titleX + titleWidth + 8, y: y + ((titleHeight - size.height) / 2).rounded(),
+        let fullScreen = root.window?.styleMask.contains(.fullScreen) == true
+        // Leave the window's traffic lights accessible when playing in a window.
+        windowControls.frame = NSRect(x: fullScreen ? 8 : 100, y: 8, width: 76, height: 36)
+        collapseButton.frame = NSRect(x: 4, y: 2, width: 32, height: 32)
+        miniButton.frame = NSRect(x: 39, y: 2, width: 32, height: 32)
+        let volumeSize = volume.intrinsicContentSize
+        volume.frame = NSRect(origin: CGPoint(x: bounds.width - volumeSize.width - 8, y: 8), size: volumeSize)
+        let size = columnSwitch.intrinsicContentSize
+        let trailing = bounds.width - 10
+        let controlsY = bounds.height - 29
+        columnSwitch.frame = NSRect(x: trailing - size.width, y: controlsY - size.height / 2,
                                     width: size.width, height: size.height)
+        let edge = columnSwitch.isHidden ? trailing : columnSwitch.frame.minX - 8
+        let side = lyricsOptions.diameter
+        lyricsOptionsGlass.frame = NSRect(x: edge - side, y: controlsY - side / 2, width: side, height: side)
+
+        let layout = ImmersivePlayerLayout(size: bounds.size, hasColumn: hasRightColumn, vinyl: turntable != nil)
+        backdrop.setLayout(layout, hasColumn: hasRightColumn)
+        if let turntable {
+            turntable.discSize = layout.discSize
+            turntable.frame = layout.artwork
+        } else {
+            artwork.frame = layout.artwork
         }
-        y += titleHeight + 5
-        links.frame = NSRect(x: (centerX - metaWidth / 2).rounded(), y: y, width: metaWidth, height: linksHeight)
-        y += linksHeight + 26
+        let info = layout.metadata
+        let buttonY = info.midY - 13
+        moreButton.frame = NSRect(x: info.maxX - 26, y: buttonY, width: 26, height: 26)
+        likeButton.frame = NSRect(x: moreButton.frame.minX - 34, y: buttonY, width: 26, height: 26)
+        let textWidth = max(0, likeButton.frame.minX - info.minX - 10)
+        let badge = vipBadge.isHidden ? .zero : vipBadge.intrinsicContentSize
+        let titleWidth = min(titleLabel.textSize.width, max(0, textWidth - (vipBadge.isHidden ? 0 : badge.width + 6)))
+        let titleY = links.subviews.isEmpty ? info.midY - 11 : info.minY
+        titleLabel.frame = NSRect(x: info.minX, y: titleY, width: titleWidth, height: 22)
+        vipBadge.frame = NSRect(x: titleLabel.frame.maxX + 6, y: (titleLabel.frame.midY - badge.height / 2).rounded(),
+                                width: badge.width, height: badge.height)
+        links.frame = NSRect(x: info.minX, y: info.minY + 21, width: textWidth, height: links.lineHeight)
+        scrubber.frame = layout.scrubber
+        transport.frame = layout.transport
 
-        let scrubberWidth = min(380, contentWidth)
-        scrubber.frame = NSRect(x: (centerX - scrubberWidth / 2).rounded(), y: y, width: scrubberWidth,
-                                height: NowPlayingScrubberView.height)
-        y += NowPlayingScrubberView.height + 14
-        transport.frame = NSRect(x: column.minX, y: y, width: contentWidth, height: 58)
-    }
-
-    private func layoutRight() {
-        let bounds = rightColumn.bounds
-        // The lyrics start under the 歌词 | 评论 bar, so no line ever runs
-        // beneath the switch or the buttons beside it.
-        let barBottom = columnSwitch.isHidden ? 0 : columnSwitch.intrinsicContentSize.height + 12
-        lyrics.frame = NSRect(x: 0, y: barBottom, width: bounds.width, height: max(0, bounds.height - barBottom))
-        instrumentalView.frame = bounds
+        rightColumn.isHidden = !hasRightColumn
+        rightColumn.frame = layout.column
+        let area = rightColumn.bounds
+        lyrics.frame = area
+        instrumentalView.frame = area
         let labelHeight = noLyricsLabel.textSize.height
-        noLyricsLabel.frame = NSRect(x: 0, y: ((bounds.height - labelHeight) / 2).rounded(), width: bounds.width,
-                                     height: labelHeight)
-        loadingIndicator.frame = NSRect(x: (bounds.width - 16) / 2, y: (bounds.height - 16) / 2, width: 16, height: 16)
-        commentsHost?.view.frame = NSRect(x: 8, y: 52, width: max(0, bounds.width - 16), height: max(0, bounds.height - 52))
-        let switchSize = columnSwitch.intrinsicContentSize
-        columnSwitch.frame = NSRect(x: 24, y: 0, width: switchSize.width, height: switchSize.height)
-        sortButton.frame = NSRect(x: bounds.width - 24 - 32, y: ((switchSize.height - 32) / 2).rounded(),
-                                  width: 32, height: 32)
+        noLyricsLabel.frame = NSRect(x: 0, y: ((area.height - labelHeight) / 2).rounded(),
+                                     width: area.width, height: labelHeight)
+        loadingIndicator.frame = NSRect(x: (area.width - 16) / 2, y: (area.height - 16) / 2, width: 16, height: 16)
+        queueHost?.view.frame = area
+        commentsHost?.view.frame = NSRect(x: 0, y: 40, width: area.width, height: max(0, area.height - 40))
+        sortButton.frame = NSRect(x: area.width - 44, y: 4, width: 32, height: 32)
     }
 
     // MARK: Debug
@@ -435,10 +546,49 @@ final class NowPlayingViewController: NSViewController {
     }
 
     func debugSelectColumn(_ page: RegularColumnPage) {
-        columnSwitch.selection = page
         setColumnPage(page)
     }
     #endif
+}
+
+/// Flipped window coordinates. Cap the spread on ultrawide displays.
+@MainActor
+struct ImmersivePlayerLayout {
+    let artwork: CGRect
+    let metadata: CGRect
+    let scrubber: CGRect
+    let transport: CGRect
+    let column: CGRect
+    let discSize: CGFloat
+
+    init(size: CGSize, hasColumn: Bool, vinyl: Bool) {
+        let spread = min(size.width, 1760)
+        let center = size.width / 2 - (hasColumn ? spread * 0.25 : 0)
+        // Size the control strip independently of the cover. Playing and
+        // pausing change the art inside this slot without moving the buttons.
+        let infoGap: CGFloat = 16, scrubberGap: CGFloat = 14, transportGap: CGFloat = 10
+        let infoHeight: CGFloat = 44, transportHeight: CGFloat = 44
+        let scrubberHeight = NowPlayingScrubberView.height
+        let controlsHeight = infoGap + infoHeight + scrubberGap + scrubberHeight + transportGap + transportHeight
+        let available = max(110, size.height - controlsHeight - 108)
+        let width = min(spread * (hasColumn ? 0.368 : 0.40), size.height * 0.48, available, 510).rounded(.down)
+        let disc = min(width - TurntableView.stageSize(for: 0).width,
+                       available / TurntableView.stageSize(for: 1).height)
+        discSize = max(0, disc.rounded(.down))
+        let cover = (width * (hasColumn ? 0.76 : 0.90)).rounded()
+        let art = vinyl ? TurntableView.stageSize(for: discSize) : CGSize(width: cover, height: cover)
+        let slotHeight = max(width, art.height)
+        // The bottom transport's hit area extends below the visible symbols.
+        let midY = (size.height - controlsHeight) / 2 + 2
+        let x = (center - width / 2).rounded()
+        artwork = CGRect(x: (center - art.width / 2).rounded(), y: (midY - art.height / 2).rounded(),
+                         width: art.width, height: art.height)
+        metadata = CGRect(x: x, y: (midY + slotHeight / 2).rounded() + infoGap, width: width, height: infoHeight)
+        scrubber = CGRect(x: x, y: metadata.maxY + scrubberGap, width: width, height: scrubberHeight)
+        transport = CGRect(x: x, y: scrubber.maxY + transportGap, width: width, height: transportHeight)
+        column = CGRect(x: (size.width * 0.5).rounded(), y: 56, width: (spread * 0.452).rounded(),
+                        height: max(0, size.height - 112))
+    }
 }
 
 // MARK: - Root
@@ -471,29 +621,53 @@ private final class NowPlayingRootView: FlippedView {
 
 // MARK: - Backdrop
 
-/// The artwork-tinted page background: a diagonal wash of the cover's two
-/// colours, a white glow from the top-leading corner and a darkening toward
-/// the bottom. Colours crossfade over 0.8s.
-private final class NowPlayingBackdropView: NSView {
+/// The cover anchors the accent colour. The two wider pools can drift behind
+/// the whole page, but the shade under the text stays put.
+final class NowPlayingBackdropView: NSView {
     private let wash = CAGradientLayer()
     private let glow = CAGradientLayer()
+    private let lowerLight = CAGradientLayer()
+    private let upperLight = CAGradientLayer()
     private let shade = CAGradientLayer()
+    private var palette = ArtworkColors.fallback
+    private var powerObserver: AnyCancellable?
+    private var motionObserver: AnyCancellable?
+    private var motionRate: Float = 0
+
+    var isPlaying = false { didSet { updateMotion() } }
+    var isWindowVisible = true { didSet { updateMotion() } }
+    var mix = ImmersiveBackground() {
+        didSet {
+            if mix[.brightness] != oldValue[.brightness] || mix[.saturation] != oldValue[.saturation] {
+                apply(palette, animated: false)
+            }
+            updateIntensity()
+            updateMotion()
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = true
+        wash.startPoint = CGPoint(x: 0.12, y: 1)
+        wash.endPoint = CGPoint(x: 0.65, y: 0)
         layer?.addSublayer(wash)
-        layer?.addSublayer(glow)
-        layer?.addSublayer(shade)
-        // Non-flipped: (0, 1) is the top-leading corner.
-        wash.startPoint = CGPoint(x: 0, y: 1)
-        wash.endPoint = CGPoint(x: 1, y: 0)
-        glow.type = .radial
-        glow.colors = [NSColor.white.withAlphaComponent(0.12).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
-        shade.colors = [NSColor.black.withAlphaComponent(0).cgColor, NSColor.black.withAlphaComponent(0.35).cgColor]
-        shade.startPoint = CGPoint(x: 0.5, y: 1)
-        shade.endPoint = CGPoint(x: 0.5, y: 0)
+        for pool in [lowerLight, upperLight, glow, shade] {
+            pool.type = .radial
+            pool.startPoint = CGPoint(x: 0.5, y: 0.5)
+            pool.endPoint = CGPoint(x: 1, y: 1)
+            pool.locations = [0, 0.36, 0.72, 1]
+            layer?.addSublayer(pool)
+        }
+        updateIntensity()
+        shade.colors = [1, 0.92, 0.41, 0].map { NSColor.black.withAlphaComponent($0).cgColor }
         apply(.fallback, animated: false)
+        powerObserver = NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: RunLoop.main).sinkOnMain { [weak self] _ in self?.updateMotion() }
+        motionObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .sinkOnMain { [weak self] _ in self?.updateMotion() }
     }
 
     @available(*, unavailable)
@@ -501,34 +675,133 @@ private final class NowPlayingBackdropView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func layout() {
-        super.layout()
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMotion()
+    }
+
+    private func updateIntensity() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for sublayer in [wash, glow, shade] { sublayer.frame = bounds }
-        glow.startPoint = CGPoint(x: 0, y: 1)
-        let width = max(bounds.width, 1), height = max(bounds.height, 1)
-        glow.endPoint = CGPoint(x: 700 / width, y: 1 - 700 / height)
+        glow.opacity = Float(mix.factor(.glow)) * 0.66
+        shade.opacity = Float(mix.factor(.dimming)) * 0.38
         CATransaction.commit()
     }
 
-    func apply(_ colors: ArtworkColors, animated: Bool) {
+    /// Retime only the flow loops. Freezing layer time would also
+    /// freeze artwork colour changes when skipping tracks while paused.
+    private func updateMotion() {
+        let moves = window != nil && isWindowVisible && isPlaying && !MacMotion.reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let rate = moves ? Float(mix.factor(.speed)) : 0
+        guard rate != motionRate else { return }
+        motionRate = rate
+        for pool in [glow, lowerLight, upperLight] {
+            guard let drift = pool.animation(forKey: "drift")?.copy() as? CAKeyframeAnimation else { continue }
+            install(drift, on: pool)
+        }
+    }
+
+    /// Preserve phase across pauses, speed changes and window resizes.
+    private func install(_ drift: CAKeyframeAnimation, on pool: CALayer) {
+        let now = pool.convertTime(CACurrentMediaTime(), from: nil)
+        if let old = pool.animation(forKey: "drift") {
+            drift.timeOffset = old.timeOffset + (now - old.beginTime) * Double(old.speed)
+        }
+        drift.beginTime = now
+        drift.speed = motionRate
+        pool.add(drift, forKey: "drift")
+    }
+
+    /// Scale travel with the size of each radial gradient. Vary its shape
+    /// and direction without pulsing its opacity or animating the text shade.
+    private func flow(_ pool: CALayer, travel: CGSize, period: Double, phase: CGFloat) {
+        let drift = CAKeyframeAnimation(keyPath: "transform")
+        let steps = 48
+        drift.values = (0...steps).map { index -> NSValue in
+            let t = 2 * CGFloat.pi * CGFloat(index) / CGFloat(steps) + phase
+            let x = travel.width * (0.84 * sin(t) + 0.16 * sin(2 * t))
+            let y = travel.height * (0.76 * cos(t) + 0.24 * sin(2 * t))
+            let stretch = 0.17 * sin(2 * t + phase)
+            var transform = CATransform3DMakeTranslation(x, y, 0)
+            transform = CATransform3DRotate(transform, 0.48 * sin(t - phase), 0, 0, 1)
+            transform = CATransform3DScale(transform, 1 + stretch, 1 - stretch, 1)
+            return NSValue(caTransform3D: transform)
+        }
+        drift.duration = period
+        drift.repeatCount = .infinity
+        install(drift, on: pool)
+    }
+
+    /// The layout uses a top-left origin and this layer uses a bottom-left origin.
+    func setLayout(_ layout: ImmersivePlayerLayout, hasColumn: Bool) {
+        let width = bounds.width, height = bounds.height
+        guard width > 0, height > 0 else { return }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated && !MacMotion.reduceMotion ? 0.8 : 0)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-        CATransaction.setDisableActions(!animated || MacMotion.reduceMotion)
-        wash.colors = [colors.primaryColor.cgColor, colors.secondaryColor.cgColor]
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        wash.frame = bounds
+        func place(_ pool: CALayer, at x: CGFloat, _ y: CGFloat, radiusX: CGFloat, radiusY: CGFloat,
+                   travelX: CGFloat, travelY: CGFloat, period: Double, phase: CGFloat) {
+            let size = CGSize(width: 2 * radiusX, height: 2 * radiusY)
+            pool.position = CGPoint(x: x, y: height - y)
+            guard pool.bounds.size != size || pool.animation(forKey: "drift") == nil else { return }
+            pool.bounds = CGRect(origin: .zero, size: size)
+            flow(pool, travel: CGSize(width: radiusX * travelX, height: radiusY * travelY),
+                 period: period, phase: phase)
+        }
+        let art = layout.artwork
+        let radius = max(art.width * 1.43, min(width, height) * 0.52)
+        place(glow, at: art.midX, art.midY - art.height * 0.12, radiusX: radius, radiusY: radius * 0.93,
+              travelX: 0.38, travelY: 0.28, period: 18, phase: 0.35)
+        place(lowerLight, at: width * 0.33, height * 0.81, radiusX: width * 0.51, radiusY: height * 0.54,
+              travelX: -0.56, travelY: 0.38, period: 23, phase: 2.6)
+        place(upperLight, at: width * 0.65, height * 0.06, radiusX: width * 0.56, radiusY: height * 0.48,
+              travelX: 0.52, travelY: 0.32, period: 29, phase: -1.2)
+        shade.isHidden = !hasColumn
+        shade.bounds = CGRect(x: 0, y: 0, width: layout.column.width * 2.24, height: height * 1.46)
+        shade.position = CGPoint(x: layout.column.midX, y: height - layout.column.midY)
+    }
+
+    func apply(_ colors: ArtworkColors, animated: Bool) {
+        palette = colors
+        let main = colors.primaryColor, accent = colors.secondaryColor
+        func tone(_ color: NSColor, _ saturation: CGFloat, _ brightness: CGFloat) -> NSColor {
+            .sRGB(hue: color.hueComponent,
+                  saturation: min(0.92, color.saturationComponent * saturation * mix.factor(.saturation)),
+                  brightness: min(1, brightness * (0.75 + 0.25 * color.brightnessComponent) * mix.factor(.brightness)))
+        }
+        func fade(_ color: NSColor, strength: CGFloat) -> [CGColor] {
+            [1, 0.78, 0.24, 0].map { color.withAlphaComponent($0 * strength).cgColor }
+        }
+        func set(_ pool: CAGradientLayer, _ stops: [CGColor]) {
+            if animated, window != nil, !MacMotion.reduceMotion {
+                let change = CABasicAnimation(keyPath: "colors")
+                change.fromValue = pool.presentation()?.colors ?? pool.colors
+                change.toValue = stops
+                change.duration = 1.5
+                change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pool.add(change, forKey: "colors")
+            } else {
+                pool.removeAnimation(forKey: "colors")
+            }
+            pool.colors = stops
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        set(wash, [tone(main, 0.73, 0.58).cgColor, tone(main, 0.88, 0.50).cgColor, tone(main, 0.85, 0.38).cgColor])
+        set(glow, fade(tone(accent, 0.57, 1), strength: 1))
+        set(lowerLight, fade(tone(main, 1.08, 0.80), strength: 0.68))
+        set(upperLight, fade(tone(main, 0.40, 0.95), strength: 0.58))
         CATransaction.commit()
     }
 }
 
 // MARK: - Artwork
 
-/// The 18pt-radius cover with its deep shadow, a placeholder note until the
-/// image lands, and the playing "breath": 0.95 while paused, sprung back to
-/// full size when playback starts. Clicking opens the album when the
-/// setting allows it.
+/// The artwork recedes on pause and springs back when playback starts.
 private final class NowPlayingArtworkView: PressableControl {
+    private let pausedScale: CGFloat = 0.96
+    var currentScale: CGFloat { isPlaying ? 1 : pausedScale }
     var isClickable = false { didSet { setAccessibilityElement(isClickable) } }
 
     private let stage = NSView()
@@ -544,10 +817,10 @@ private final class NowPlayingArtworkView: PressableControl {
         pressedOpacity = 0.85
         stage.wantsLayer = true
         addSubview(stage)
-        stage.setDropShadow(opacity: 0.45, radius: 36, y: 18)
+        stage.setDropShadow(opacity: 0.24, radius: 20, y: 10)
         guard let stageLayer = stage.layer else { return }
         clip.masksToBounds = true
-        clip.cornerRadius = 18
+        clip.cornerRadius = 10
         clip.cornerCurve = .continuous
         clip.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         imageLayer.contentsGravity = .resizeAspectFill
@@ -575,13 +848,13 @@ private final class NowPlayingArtworkView: PressableControl {
         CATransaction.setDisableActions(true)
         clip.frame = stage.bounds
         imageLayer.frame = clip.bounds
-        stage.layer?.shadowPath = CGPath(roundedRect: stage.bounds, cornerWidth: 18, cornerHeight: 18, transform: nil)
+        stage.layer?.shadowPath = CGPath(roundedRect: stage.bounds, cornerWidth: 10, cornerHeight: 10, transform: nil)
         imageLayer.contentsScale = window?.backingScaleFactor ?? 2
-        if stage.layer?.animation(forKey: "breath") == nil {
-            stage.layer?.transform = transform(isPlaying ? 1 : 0.95)
-        }
+        stage.layer?.transform = transform(isPlaying ? 1 : pausedScale)
         CATransaction.commit()
     }
+
+    func finishReveal() { imageLayer.removeAnimation(forKey: "reveal") }
 
     func setImage(_ image: NSImage?, animated: Bool) {
         guard image !== self.image else { return }
@@ -612,8 +885,8 @@ private final class NowPlayingArtworkView: PressableControl {
     func setPlaying(_ playing: Bool, animated: Bool) {
         guard playing != isPlaying else { return }
         isPlaying = playing
-        guard let layer = stage.layer else { return }
-        let target = transform(playing ? 1 : 0.95)
+        guard let layer = stage.layer, !stage.bounds.isEmpty else { return }
+        let target = transform(playing ? 1 : pausedScale)
         let from = layer.presentation()?.transform ?? layer.transform
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -633,23 +906,18 @@ private final class NowPlayingArtworkView: PressableControl {
 
 // MARK: - Transport
 
-/// Like, queue order (or FM trash), previous, play / pause, next, output
-/// device, repeat (or the FM mark) — equal-width slots across the column,
-/// so the row fits any width and keeps its places through a track change.
+/// Playback stays centred, with the two mode buttons at the outer edges.
 @MainActor
-private final class TransportRowView: FlippedView {
-    var track: Track? { didSet { likeButton.isHidden = track == nil } }
+final class TransportRowView: FlippedView {
     var isPlaying = false { didSet { playButton.isPlaying = isPlaying } }
     var isFM = false { didSet { if isFM != oldValue { needsLayout = true; applyFM() } } }
 
-    private let likeButton = NowPlayingCircleButton(symbol: "heart", size: 15)
-    private let orderButton = NowPlayingCircleButton(symbol: "shuffle", size: 14)
+    private let orderButton = NowPlayingCircleButton(symbol: "shuffle", size: 16, diameter: 30, weight: .semibold)
     private let trashButton = NowPlayingCircleButton(symbol: "trash", size: 14)
-    private let previousButton = NowPlayingCircleButton(symbol: "backward.fill", size: 16)
+    private let previousButton = NowPlayingCircleButton(symbol: "backward.fill", size: 21, weight: .semibold)
     private let playButton = NowPlayingPlayButton()
-    private let nextButton = NowPlayingCircleButton(symbol: "forward.fill", size: 16)
-    private let routeButton = NowPlayingRouteButton()
-    private let repeatButton = NowPlayingCircleButton(symbol: "repeat", size: 14)
+    private let nextButton = NowPlayingCircleButton(symbol: "forward.fill", size: 21, weight: .semibold)
+    private let repeatButton = NowPlayingCircleButton(symbol: "repeat", size: 16, diameter: 30, weight: .semibold)
     private let fmMark = NSImageView()
 
     func configure() {
@@ -657,19 +925,18 @@ private final class TransportRowView: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("nowPlayingTransport")
-        for view in [likeButton, orderButton, trashButton, previousButton, playButton, nextButton, routeButton,
-                     repeatButton, fmMark] as [NSView] {
-            addSubview(view)
+        for button in [orderButton, trashButton, previousButton, playButton, nextButton, repeatButton] as [NowPlayingCircleButton] {
+            button.fill = .clear
+            button.hoverHighlight = 1
+            button.activeTint = .white
+            addSubview(button)
         }
+        addSubview(fmMark)
         fmMark.image = NSImage.symbol("wave.3.right.circle.fill", pointSize: 15)
         fmMark.contentTintColor = NSColor.white.withAlphaComponent(0.5)
         fmMark.imageScaling = .scaleNone
         let player = PlayerService.shared
-        likeButton.onPress = { [weak self] in
-            guard let id = self?.track?.id else { return }
-            Task { await AccountStore.shared.toggleLike(trackID: id) }
-        }
-        orderButton.onPress = { player.cycleQueueOrder() }
+        PlaybackModeMenu.order.configure(orderButton, player: player)
         trashButton.onPress = { player.fmTrash() }
         trashButton.setAccessibilityLabel(String(localized: "不喜欢"))
         previousButton.onPress = { player.previous() }
@@ -677,33 +944,39 @@ private final class TransportRowView: FlippedView {
         playButton.onPress = { player.togglePlayPause() }
         nextButton.onPress = { player.next() }
         nextButton.setAccessibilityLabel(String(localized: "下一首"))
-        repeatButton.onPress = { player.cycleRepeatMode() }
-        repeatButton.setAccessibilityLabel(String(localized: "循环播放"))
+        PlaybackModeMenu.repeatMode.configure(repeatButton, player: player)
         applyFM()
     }
 
-    func applyLiked(_ ids: Set<Int>) {
-        let liked = track.map { ids.contains($0.id) } ?? false
-        likeButton.symbolName = liked ? "heart.fill" : "heart"
-        likeButton.isActive = liked
-        likeButton.setAccessibilityLabel(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+    private var isMiniPlayer = false
+
+    /// Reuse the immersive controls with dark glyphs on the empty mini player's light surface.
+    func styleForMiniPlayer(hasTrack: Bool, overArtwork: Bool) {
+        if !isMiniPlayer {
+            isMiniPlayer = true
+            playButton.symbolSize = 30
+            needsLayout = true
+        }
+        let tint: NSColor = overArtwork ? .white : .black.withAlphaComponent(hasTrack ? 0.85 : 0.49)
+        for button in [orderButton, trashButton, previousButton, playButton, nextButton, repeatButton] as [NowPlayingCircleButton] {
+            button.tint = tint
+            button.activeTint = overArtwork ? .white : .black
+        }
+        fmMark.contentTintColor = tint.withAlphaComponent(0.55)
     }
 
     func apply(order: QueueOrder) {
-        orderButton.symbolName = order == .autoMix ? "wand.and.stars" : "shuffle"
+        orderButton.symbolName = order.symbolName
         orderButton.isActive = order != .listed
-        orderButton.setAccessibilityLabel(order == .autoMix ? String(localized: "AutoMix 顺序")
-                                                            : String(localized: "随机播放"))
+        orderButton.fill = order == .listed ? .clear : .white.withAlphaComponent(0.18)
+        orderButton.showPlaybackMode(order.menuTitle)
     }
 
     func apply(repeat mode: RepeatMode) {
         repeatButton.symbolName = mode == .one ? "repeat.1" : "repeat"
         repeatButton.isActive = mode != .off
-        switch mode {
-        case .off: repeatButton.setAccessibilityValue(String(localized: "不循环"))
-        case .all: repeatButton.setAccessibilityValue(String(localized: "列表循环"))
-        case .one: repeatButton.setAccessibilityValue(String(localized: "单曲循环"))
-        }
+        repeatButton.fill = mode == .off ? .clear : .white.withAlphaComponent(0.18)
+        repeatButton.showPlaybackMode(mode.menuTitle)
     }
 
     private func applyFM() {
@@ -714,20 +987,21 @@ private final class TransportRowView: FlippedView {
         fmMark.isHidden = !isFM
     }
 
-    private var slots: [NSView] {
-        isFM ? [likeButton, trashButton, playButton, nextButton, routeButton, fmMark]
-             : [likeButton, orderButton, previousButton, playButton, nextButton, routeButton, repeatButton]
-    }
-
     override func layout() {
         super.layout()
-        let slots = self.slots
-        let slotWidth = bounds.width / CGFloat(slots.count)
-        for (index, view) in slots.enumerated() {
-            let side: CGFloat = view === playButton ? 58 : 40
-            let x = slotWidth * CGFloat(index) + (slotWidth - side) / 2
-            view.frame = NSRect(x: x.rounded(), y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let mid = bounds.midX
+        let step = bounds.width * (isMiniPlayer ? 0.204 : 87.0 / 360.0)
+        func place(_ button: NSView, at x: CGFloat, side: CGFloat = 40) {
+            button.frame = NSRect(x: (x - side / 2).rounded(), y: (bounds.midY - side / 2).rounded(),
+                                  width: side, height: side)
         }
+        place(orderButton, at: orderButton.diameter / 2, side: orderButton.diameter)
+        place(previousButton, at: mid - step)
+        place(trashButton, at: mid - step)
+        place(playButton, at: mid, side: 44)
+        place(nextButton, at: mid + step)
+        place(repeatButton, at: bounds.width - repeatButton.diameter / 2, side: repeatButton.diameter)
+        place(fmMark, at: bounds.width - 20)
     }
 }
 
@@ -772,7 +1046,7 @@ private final class InstrumentalView: FlippedView {
 /// `np:demo:<lines>` shows generated lyrics (verbatim words, translations,
 /// romaji, furigana, a wrapping line) following the clock, `np:demo-unsynced`,
 /// `np:demo-off`; `np:active:<index>` moves the highlight; `np:mode:vinyl|classic`;
-/// `np:column:lyrics|comments`; `np:queue` opens the queue popover;
+/// `np:column:lyrics|comments|queue` switches the right column;
 /// `np:scale:<0.8…1.6>`; `np:play:<song ids>` (muted); `np:toggle`; `np:annotation:off|romaji|furigana`;
 /// `np:translation:on|off`; `np:time:<seconds>` (paused playhead); `np:esc`; `np:verbatim:on|off`; `np:state` prints the page's state; frame pacing of
 /// every open / close is printed as `PACING …`.
@@ -799,7 +1073,11 @@ enum NowPlayingDebugHooks {
         case "mode":
             settings.nowPlayingMode = arguments.last == "vinyl" ? .vinyl : .classic
         case "column":
-            page?.debugSelectColumn(arguments.last == "comments" ? .comments : .lyrics)
+            switch arguments.last {
+            case "comments": page?.debugSelectColumn(.comments)
+            case "queue": page?.debugSelectColumn(.queue)
+            default: page?.debugSelectColumn(.lyrics)
+            }
         case "scale":
             if let value = arguments.dropFirst().first.flatMap(Double.init) { settings.lyricsFontScale = value }
         case "play":
@@ -865,7 +1143,7 @@ enum NowPlayingDebugHooks {
         }
         var lyrics = ParsedLyrics()
         lyrics.lines = lines
-        lyrics.contributor = "Kumone"
+        lyrics.contributor = AppVersionInfo.name
         return lyrics
     }
 }

@@ -35,6 +35,92 @@ enum AudioQuality: String, CaseIterable, Identifiable {
     }
 }
 
+#if os(macOS)
+/// Percentages relative to the immersive player's default mix. Only keep
+/// overrides, so a missing key (or a later addition) uses its designed value.
+struct ImmersiveBackground: Equatable {
+    enum Parameter: String, CaseIterable {
+        case glow, speed, brightness, saturation, dimming
+
+        var range: ClosedRange<Int> {
+            switch self {
+            case .glow, .saturation, .dimming: return 0...150
+            case .speed: return 0...200
+            case .brightness: return 60...125
+            }
+        }
+    }
+
+    private(set) var overrides: [String: Int] = [:]
+
+    init(_ stored: [String: Int] = [:]) {
+        for key in Parameter.allCases {
+            if let value = stored[key.rawValue] { self[key] = value }
+        }
+    }
+
+    subscript(_ key: Parameter) -> Int {
+        get { overrides[key.rawValue] ?? 100 }
+        set {
+            let value = min(max(newValue, key.range.lowerBound), key.range.upperBound)
+            overrides[key.rawValue] = value == 100 ? nil : value
+        }
+    }
+
+    func factor(_ key: Parameter) -> CGFloat { CGFloat(self[key]) / 100 }
+}
+
+enum MacSidebarStyle: String, CaseIterable, Identifiable {
+    case integrated
+    case classicMaterial
+    case floatingGlass
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .integrated: return String(localized: "一体化")
+        case .classicMaterial: return String(localized: "经典毛玻璃")
+        case .floatingGlass: return String(localized: "悬浮玻璃")
+        }
+    }
+}
+
+enum MacSidebarOption: String, CaseIterable, Identifiable {
+    case search
+    case explore
+    case fm
+    case likedSongs
+    case downloaded
+    case daily
+    case recents
+    case collections
+    case podcasts
+    case cloud
+    case createdPlaylists
+    case subscribedPlaylists
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .search: return String(localized: "搜索")
+        case .explore: return String(localized: "精选")
+        case .fm: return String(localized: "漫游")
+        case .likedSongs: return String(localized: "我喜欢的音乐")
+        case .downloaded: return String(localized: "已下载")
+        case .daily: return String(localized: "每日推荐")
+        case .recents: return String(localized: "最近播放")
+        case .collections: return String(localized: "我的收藏")
+        case .podcasts: return String(localized: "播客")
+        case .cloud: return String(localized: "音乐云盘")
+        case .createdPlaylists: return String(localized: "创建的歌单")
+        case .subscribedPlaylists: return String(localized: "收藏的歌单")
+        }
+    }
+}
+#endif
+
 enum AppAppearance: String, CaseIterable, Identifiable {
     case auto, light, dark
 
@@ -168,6 +254,11 @@ final class SettingsManager: ObservableObject {
         static let spatialAudioPlayback = "settings.spatialAudioPlayback"
         static let automixStems = "settings.automixStems"
         static let outputDevice = "settings.outputDeviceUID"
+        static let albumGradient = "settings.albumCoverGradient"
+        static let immersiveLyricsCentered = "settings.immersiveLyricsCentered"
+        static let immersiveBackground = "settings.immersiveBackground"
+        static let sidebarStyle = "settings.macSidebarStyle"
+        static let hiddenSidebarItems = "settings.macHiddenSidebarItems"
         #endif
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
         static let mainWindowAmbientBackground = "settings.showMainWindowAmbientBackground"
@@ -349,6 +440,20 @@ final class SettingsManager: ObservableObject {
         return min(max(value, lyricsFontScaleRange.lowerBound), lyricsFontScaleRange.upperBound)
     }
 
+    #if os(macOS)
+    func setLyricsFontScaleFromSlider(_ value: Double) {
+        let next = Self.normalizedLyricsFontScale((value * 10).rounded() / 10)
+        if next != lyricsFontScale { lyricsFontScale = next }
+    }
+
+    /// Match the ten-percentage-point steps in the Mac settings slider.
+    func stepLyricsFontScale(by steps: Int) {
+        let percent = (lyricsFontScale * 100).rounded() + Double(steps) * 10
+        let next = Self.normalizedLyricsFontScale(percent / 100)
+        if next != lyricsFontScale { lyricsFontScale = next }
+    }
+    #endif
+
     /// Multiplier on the now-playing lyrics' text size, 1 as designed (#187).
     @Published var lyricsFontScale: Double {
         didSet {
@@ -439,6 +544,52 @@ final class SettingsManager: ObservableObject {
     /// stable across launches. Written by `AudioOutputController`.
     @Published var outputDeviceUID: String {
         didSet { UserDefaults.standard.set(outputDeviceUID, forKey: Keys.outputDevice) }
+    }
+
+    @Published var albumCoverGradient: Bool {
+        didSet { UserDefaults.standard.set(albumCoverGradient, forKey: Keys.albumGradient) }
+    }
+
+    @Published var listDensity: Int {
+        didSet { UserDefaults.standard.set(listDensity, forKey: "mac.listDensity") }
+    }
+    @Published var showsSeekPreview: Bool {
+        didSet { UserDefaults.standard.set(showsSeekPreview, forKey: "mac.showsSeekPreview") }
+    }
+    @Published var idleControls: Int {
+        didSet { UserDefaults.standard.set(idleControls, forKey: "mac.idleControls") }
+    }
+    @Published var idleDelay: Int {
+        didSet { UserDefaults.standard.set(idleDelay, forKey: "mac.idleDelay") }
+    }
+    @Published var listeningLog: Bool {
+        didSet { UserDefaults.standard.set(listeningLog, forKey: "mac.listeningLog") }
+    }
+    @Published var immersiveLyricsCentered: Bool {
+        didSet { UserDefaults.standard.set(immersiveLyricsCentered, forKey: Keys.immersiveLyricsCentered) }
+    }
+
+    @Published var immersiveBackground: ImmersiveBackground {
+        didSet { UserDefaults.standard.set(immersiveBackground.overrides, forKey: Keys.immersiveBackground) }
+    }
+    @Published var macSidebarStyle: MacSidebarStyle {
+        didSet { UserDefaults.standard.set(macSidebarStyle.rawValue, forKey: Keys.sidebarStyle) }
+    }
+
+    @Published var hiddenSidebarItems: Set<String> {
+        didSet { UserDefaults.standard.set(Array(hiddenSidebarItems).sorted(), forKey: Keys.hiddenSidebarItems) }
+    }
+
+    func isSidebarOptionVisible(_ option: MacSidebarOption) -> Bool {
+        !hiddenSidebarItems.contains(option.rawValue)
+    }
+
+    func setSidebarOption(_ option: MacSidebarOption, visible: Bool) {
+        if visible {
+            hiddenSidebarItems.remove(option.rawValue)
+        } else {
+            hiddenSidebarItems.insert(option.rawValue)
+        }
     }
     #endif
 
@@ -607,6 +758,19 @@ final class SettingsManager: ObservableObject {
         audioCacheLimit = (defaults.object(forKey: Keys.audioCacheLimit) as? Int64)
             ?? Self.defaultAudioCacheLimit
         outputDeviceUID = defaults.string(forKey: Keys.outputDevice) ?? ""
+        albumCoverGradient = defaults.bool(forKey: Keys.albumGradient)
+        listDensity = max(-1, min(1, defaults.integer(forKey: "mac.listDensity")))
+        showsSeekPreview = defaults.flag("mac.showsSeekPreview", default: true)
+        idleControls = max(0, min(2, defaults.object(forKey: "mac.idleControls") as? Int ?? 1))
+        let idle = defaults.integer(forKey: "mac.idleDelay")
+        idleDelay = [2, 3, 5, 10].contains(idle) ? idle : 3
+        listeningLog = defaults.flag("mac.listeningLog", default: true)
+        immersiveLyricsCentered = defaults.flag(Keys.immersiveLyricsCentered, default: true)
+        immersiveBackground = ImmersiveBackground(
+            defaults.dictionary(forKey: Keys.immersiveBackground) as? [String: Int] ?? [:])
+        macSidebarStyle = defaults.string(forKey: Keys.sidebarStyle)
+            .flatMap(MacSidebarStyle.init(rawValue:)) ?? .floatingGlass
+        hiddenSidebarItems = Set(defaults.stringArray(forKey: Keys.hiddenSidebarItems) ?? [])
         #endif
         desktopLyricsCentered = defaults.flag(Keys.desktopLyricsCentered, default: false)
         showMainWindowAmbientBackground = defaults.object(

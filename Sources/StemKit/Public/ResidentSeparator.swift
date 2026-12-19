@@ -77,6 +77,8 @@ public final class ResidentStemSeparator: @unchecked Sendable {
     /// Uncompressed kernels for bare SwiftPM/CLI builds, cached on first access.
     /// Packaged apps use `StemMetalResources` instead; this lookup does not
     /// discover the framework's `default.metallib` installed later on first use.
+    public static func prepareMetal() async throws { try await StemMetalResources.shared.load() }
+
     public static func metallibURL() -> URL? { cachedMetallibURL }
 
     private static let cachedMetallibURL: URL? = findMetallib()

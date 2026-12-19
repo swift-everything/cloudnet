@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Kumone with SwiftPM and wraps the product into a .app bundle.
+# Builds cloudnet with SwiftPM and wraps the product into a .app bundle.
 # Usage: Scripts/build-app.sh [debug|release]
 # Set SIGN_IDENTITY when building for Developer ID distribution. The archived
 # framework keeps that identity; signing only the outer app cannot change it.
@@ -10,7 +10,7 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
 
 CONF="${1:-debug}"
-APP_NAME="Kumone"
+APP_NAME="cloudnet"
 BUNDLE_ID="sb.moe.kumone"
 # Version resolution: environment > version.env > defaults.
 ENV_MARKETING_VERSION="${MARKETING_VERSION:-}"
@@ -21,12 +21,13 @@ BUILD_NUMBER="1"
 [ -n "$ENV_MARKETING_VERSION" ] && MARKETING_VERSION="$ENV_MARKETING_VERSION"
 [ -n "$ENV_BUILD_NUMBER" ] && BUILD_NUMBER="$ENV_BUILD_NUMBER"
 
-SPARKLE_FEED_URL="https://github.com/missuo/kumone/releases/latest/download/appcast.xml"
-SPARKLE_PUBLIC_ED_KEY="RHEhllstUuuVrVDCPGrbhg/8LivSzpuZB9X3u3xdV5o="
+SPARKLE_FEED_URL="https://github.com/swift-everything/cloudnet/releases/latest/download/appcast.xml"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 
-BUILD_DIR="$ROOT/.build/app"
+BUILD_DIR="${KUMONE_APP_BUILD_DIR:-$ROOT/.build/app}"
+[[ "$BUILD_DIR" == /* && "$BUILD_DIR" != / ]] || exit 1
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
-GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+GIT_COMMIT="$(git rev-parse --short "${CLOUDNET_SOURCE_REF:-HEAD}" 2>/dev/null || echo unknown)"
 STEM_RESOURCES_VERSION="$GIT_COMMIT-$BUILD_NUMBER"
 
 # ARCHES="arm64 x86_64" builds a universal binary (CI release); default is
@@ -41,6 +42,11 @@ STEM_RESOURCES_VERSION="$GIT_COMMIT-$BUILD_NUMBER"
 # SDKROOT=…/MacOSX26.5.sdk (the Swift Build backend wants a `metal` compiler
 # CLT does not ship, and the 27 SDK's SwiftUI macros need a plugin it lacks).
 EXTRA_FLAGS=()
+# Keep local checkout paths out of release binaries, including MLX __FILE__ strings.
+if [ "$CONF" = "release" ]; then
+  EXTRA_FLAGS+=(-Xcc "-ffile-prefix-map=$ROOT=." -Xcxx "-ffile-prefix-map=$ROOT=."
+                -Xswiftc -file-prefix-map -Xswiftc "$ROOT=.")
+fi
 for flag in ${SWIFT_BUILD_FLAGS:-}; do
   EXTRA_FLAGS+=("$flag")
 done
@@ -124,7 +130,12 @@ else
   SLICE_BINARIES+=("$BIN_PATH/$APP_NAME")
 fi
 
-rm -rf "$BUILD_DIR"
+if [ -z "${KUMONE_APP_BUILD_DIR:-}" ]; then
+  rm -rf "$BUILD_DIR"
+elif [ -e "$BUILD_DIR" ]; then
+  echo "Use a fresh build directory" >&2
+  exit 1
+fi
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 if [ "${#SLICE_BINARIES[@]}" -gt 1 ]; then
@@ -140,6 +151,23 @@ if [ "$CONF" = "release" ]; then
   xcrun dsymutil "$APP_BUNDLE/Contents/MacOS/$APP_NAME" \
     -o "$BUILD_DIR/$APP_NAME.app.dSYM"
   xcrun strip -x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+fi
+
+# Tiny local stdio relay. Build one slice per app architecture, also on universal builds.
+MCP_BIN="$APP_BUNDLE/Contents/MacOS/cloudnet-mcp"
+MCP_SLICES=()
+for arch in $(lipo -archs "$APP_BUNDLE/Contents/MacOS/$APP_NAME"); do
+  slice="$BUILD_DIR/cloudnet-mcp-$arch"
+  xcrun swiftc -swift-version 5 -Osize -target "$arch-apple-macosx15.0" \
+    Sources/KumoneMCP/main.swift Sources/Kumone/Core/MCP/MCPUnix+Mac.swift -o "$slice"
+  MCP_SLICES+=("$slice")
+done
+lipo -create "${MCP_SLICES[@]}" -output "$MCP_BIN"
+chmod +x "$MCP_BIN"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$MCP_BIN"
+else
+  codesign --force --sign - "$MCP_BIN"
 fi
 
 # Embed Sparkle.framework (SwiftPM binary artifact) into Contents/Frameworks.
@@ -204,8 +232,17 @@ if [ -n "$METALLIB" ]; then
     codesign --force --sign - "$STEM_FRAMEWORK"
   fi
   codesign --verify --strict "$STEM_FRAMEWORK"
+  # Preserve the complete framework signature. Only omit the exact public
+  # kernel we can restore byte-for-byte on first use. Custom builds stay offline.
+  KERNEL="$STEM_FRAMEWORK/Versions/A/Resources/default.metallib"
+  if [ "${KUMONE_BUNDLE_METAL:-0}" != 1 ] && [ "$(shasum -a 256 "$KERNEL" | cut -d ' ' -f1)" = 62c797721583d990428b197434b4d6c5126c1b8212bc6caf5cd74ca7e0ac1829 ]; then
+    mv "$KERNEL" "$BUILD_DIR/pinned.metallib"
+  fi
   ditto -c -k --keepParent "$STEM_FRAMEWORK" \
     "$APP_BUNDLE/Contents/Resources/KumoneStemResources.zip"
+  if [ -f "$BUILD_DIR/pinned.metallib" ]; then
+    mv "$BUILD_DIR/pinned.metallib" "$KERNEL"
+  fi
 else
   # Shipping without the kernels silently disables every stem hand-over and
   # is indistinguishable from a planner bug in the field (2026-08-31: a day
@@ -216,7 +253,7 @@ else
   echo "       $CMLX_METALLIB —" >&2
   echo "       the app would ship with stem separation disabled. Run" >&2
   echo "       Scripts/fetch-mlx-metallib.sh (after 'swift build -c release" >&2
-  echo "       --product Kumone') first, or with Xcode install the Metal" >&2
+  echo "       --product $APP_NAME') first, or with Xcode install the Metal" >&2
   echo "       Toolchain (xcodebuild -downloadComponent MetalToolchain)." >&2
   exit 1
 fi
@@ -296,6 +333,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
             <key>CFBundleURLName</key><string>$BUNDLE_ID.link</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>cloudnet</string>
                 <string>kumone</string>
             </array>
         </dict>
@@ -311,12 +349,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     </dict>
     <key>KumoneGitCommit</key><string>$GIT_COMMIT</string>
     <key>KumoneResourceVersion</key><string>$STEM_RESOURCES_VERSION</string>
-    <key>SUFeedURL</key><string>$SPARKLE_FEED_URL</string>
-    <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_ED_KEY</string>
-    <key>SUEnableAutomaticChecks</key><true/>
 </dict>
 </plist>
 PLIST
+
+# A local build has no cloudnet release key and must never update from upstream.
+if [ -n "$SPARKLE_PUBLIC_ED_KEY" ]; then
+  plutil -insert SUFeedURL -string "$SPARKLE_FEED_URL" "$APP_BUNDLE/Contents/Info.plist"
+  plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_ED_KEY" "$APP_BUNDLE/Contents/Info.plist"
+  plutil -insert SUEnableAutomaticChecks -bool YES "$APP_BUNDLE/Contents/Info.plist"
+fi
 
 # App Intents metadata, the way Xcode builds it for an app that links a
 # static library with intents in it: one pass over KumoneCore (the intents,
@@ -349,7 +391,7 @@ generate_app_intents_metadata() {
   const_values_for() { # module, Swift Build target dir name -> list file
     local list="$work/$1.constvalues" dir source name
     : > "$list"
-    for dir in "$intermediates/Kumone.build/$configuration/$2/Objects-normal/$arch" "$BIN_PATH/$1.build"; do
+    for dir in "$intermediates/$APP_NAME.build/$configuration/$2/Objects-normal/$arch" "$BIN_PATH/$1.build"; do
       while IFS= read -r source; do
         name="$(basename "$source" .swift)"
         for dump in "$dir/$name.swiftconstvalues" "$dir/$name.swift.swiftconstvalues"; do
@@ -357,7 +399,10 @@ generate_app_intents_metadata() {
         done
       done < "$work/$1.sources"
       # Whole-module builds (release) write one dump for the whole module,
-      # <target>-primary.swiftconstvalues, instead of one per source file.
+      # Swift Build uses <target>-primary, native SwiftPM uses <module>.
+      if [ ! -s "$list" ] && [ -s "$dir/$1.swiftconstvalues" ]; then
+        echo "$dir/$1.swiftconstvalues" >> "$list"
+      fi
       if [ ! -s "$list" ]; then
         for dump in "$dir"/*-primary.swiftconstvalues; do
           [ -f "$dump" ] && echo "$dump" >> "$list"

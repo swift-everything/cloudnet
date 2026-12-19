@@ -13,27 +13,38 @@ final class HomeViewController: NSViewController {
     private var bag = CancellableBag()
     private var loadTask: Task<Void, Never>?
     private var lastLoggedIn: Bool?
+    private var recentAccountID: Int?
+    private var recentTask: Task<Void, Never>?
 
-    private let page = PageScrollView(
+    private let page = PageScrollView(spacing: 24,
         bottomInset: Theme.Layout.sectionSpacing + PageMetrics.playerClearance + Theme.Layout.contentInset - 8)
     private var loadingView: NSView?
     private var errorView: NSView?
 
-    private let featureRow = FeatureCardRow()
+    var onExplore: (() -> Void)?
+    private lazy var featureRow = FeatureCardRow { [weak self] in self?.onExplore?() }
+    private let recentShelf = ShelfView(title: String(localized: "最近播放"),
+                                        seeAll: { AppRouter.shared.open(.recents) },
+                                        rowHeight: Theme.Layout.coverShelfHeight)
     private let playlistsShelf = ShelfView(title: String(localized: "推荐歌单"), rowHeight: Theme.Layout.coverShelfHeight)
     private let radarShelf = ShelfView(title: String(localized: "雷达歌单"), rowHeight: Theme.Layout.coverShelfHeight)
     private let toplistsShelf = ShelfView(title: String(localized: "排行榜"), rowHeight: Theme.Layout.coverShelfHeight)
-    private let albumsShelf = ShelfView(title: String(localized: "新碟上架"), rowHeight: Theme.Layout.coverShelfHeight,
+    private let albumsShelf = ShelfView(title: String(localized: "新专辑"), rowHeight: Theme.Layout.coverShelfHeight,
                                         verticalPadding: 0)
     private let artistsShelf = ShelfView(title: String(localized: "推荐歌手"), rowHeight: Theme.Layout.artistShelfHeight)
 
     override func loadView() {
         view = FlippedView()
-        title = String(localized: "推荐")
+        title = String(localized: "主页")
         page.translatesAutoresizingMaskIntoConstraints = false
         view.addPinned(page)
-        albumsShelf.fitsCardsToWidth = true
-        for section in [featureRow, playlistsShelf, radarShelf, toplistsShelf, albumsShelf, artistsShelf] as [NSView] {
+        let heading = MusicPageTypography.heading(title ?? "")
+        page.addSection(heading)
+        page.stack.setCustomSpacing(14, after: heading)
+        for shelf in [recentShelf, playlistsShelf, radarShelf, toplistsShelf, albumsShelf] {
+            shelf.fitsCardsToWidth = true
+        }
+        for section in [featureRow, recentShelf, albumsShelf, playlistsShelf, radarShelf, toplistsShelf, artistsShelf] as [NSView] {
             page.addSection(section)
             section.isHidden = true
         }
@@ -48,9 +59,37 @@ final class HomeViewController: NSViewController {
         accountChanged()
     }
 
-    deinit { loadTask?.cancel() }
+    deinit {
+        loadTask?.cancel()
+        recentTask?.cancel()
+    }
+
+    private func updateRecents() {
+        let id = account.isLoggedIn ? account.profile?.userId : nil
+        guard id != recentAccountID else { return }
+        recentAccountID = id
+        recentTask?.cancel()
+        recentShelf.isHidden = true
+        recentShelf.setCovers([])
+        guard let id else { return }
+        recentTask = Task { [weak self] in
+            guard let plays = try? await MusicAPI.recentSongs(limit: 60),
+                  !Task.isCancelled, let self, self.recentAccountID == id else { return }
+            var seen = Set<Int>()
+            let cards = plays.compactMap { recent -> CoverCardModel? in
+                let album = recent.song.album
+                guard album.id > 0, seen.insert(album.id).inserted else { return nil }
+                return CoverCardModel(id: "recent-\(album.id)", coverURL: album.picUrl?.resizedImageURL(384),
+                                      title: album.name, subtitle: recent.song.artistNames, titleLines: 1,
+                                      destination: .album(album.id), play: .album(id: album.id, name: album.name))
+            }
+            self.recentShelf.setCovers(Array(cards.prefix(12)))
+            self.recentShelf.isHidden = cards.isEmpty
+        }
+    }
 
     private func accountChanged() {
+        updateRecents()
         let loggedIn = account.isLoggedIn
         featureRow.update(loggedIn: loggedIn, dailyCover: model.dailyFirstCover)
         guard loggedIn != lastLoggedIn else { return }
@@ -128,7 +167,7 @@ final class HomeViewController: NSViewController {
         featureRow.update(loggedIn: account.isLoggedIn, dailyCover: model.dailyFirstCover)
 
         let playlists = model.recommendPlaylists.prefix(12).map {
-            CoverCardModel.playlist($0, subtitle: $0.copywriter, titleLines: lines, idPrefix: "home-rec")
+            CoverCardModel.playlist($0, showsPlayCount: false, titleLines: lines, idPrefix: "home-rec")
         }
         playlistsShelf.setCovers(Array(playlists))
         playlistsShelf.isHidden = playlists.isEmpty
@@ -156,58 +195,42 @@ final class HomeViewController: NSViewController {
 
 // MARK: - Feature cards
 
-/// 每日推荐 · 私人漫游 · 心动模式, in a sideways scroll (signed in only).
-private final class FeatureCardRow: NSView {
-    private let scrollView = HorizontalScrollView()
-    private let row = NSStackView()
-    private let daily = FeatureCardView()
-    private let fm = FeatureCardView()
-    private let heartbeat = FeatureCardView()
+/// Keep the three personal destinations aligned to the shelf edges.
+private final class FeatureCardRow: FlippedView {
+    private let cards = [FeatureCardView(), FeatureCardView(), FeatureCardView()]
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let inset = Theme.Layout.contentInset
-        row.orientation = .horizontal
+    init(showMore: @escaping () -> Void) {
+        super.init(frame: .zero)
+        let heading = SectionHeaderView(title: String(localized: "为你推荐"), action: showMore)
+        let row = NSStackView(views: cards)
+        row.distribution = .fillEqually
         row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 6, left: inset, bottom: 6, right: inset)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        fm.scalesOnHover = true
-        heartbeat.scalesOnHover = true
-        fm.configure(with: FeatureCardModel(kind: .fm))
-        heartbeat.configure(with: FeatureCardModel(kind: .heartbeat))
-        daily.configure(with: FeatureCardModel(kind: .daily))
-        for card in [daily, fm, heartbeat] {
-            card.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                card.widthAnchor.constraint(equalToConstant: FeatureCardModel.size.width),
-                card.heightAnchor.constraint(equalToConstant: FeatureCardModel.size.height),
-            ])
+        row.alignment = .centerY
+        let aspect = row.heightAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.23)
+        aspect.priority = NSLayoutConstraint.Priority(999)
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 168),
+            row.heightAnchor.constraint(lessThanOrEqualToConstant: 212),
+            aspect,
+        ])
+        for card in cards {
+            card.heightAnchor.constraint(equalTo: row.heightAnchor).isActive = true
             card.onPress = { [weak card] in
                 guard let kind = card?.model?.kind else { return }
                 CardActions.open(kind)
             }
-            row.addArrangedSubview(card)
         }
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(row)
-        scrollView.documentView = document
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scrollView)
+        let inset = Theme.Layout.contentInset
+        for view in [heading, row] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset).isActive = true
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset).isActive = true
+        }
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            row.topAnchor.constraint(equalTo: document.topAnchor),
-            row.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-            document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-            document.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor),
-            document.widthAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.widthAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            // `.padding(.top, 8)` above the row.
-            scrollView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            scrollView.heightAnchor.constraint(equalToConstant: FeatureCardModel.size.height + 12),
-            bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
+            heading.topAnchor.constraint(equalTo: topAnchor),
+            row.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -215,11 +238,18 @@ private final class FeatureCardRow: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(loggedIn: Bool, dailyCover: String?) {
-        // Anonymous users go straight to the recommended playlists; the login
-        // entry lives in the sidebar only.
         isHidden = !loggedIn
-        let model = FeatureCardModel(kind: .daily, coverURL: dailyCover?.resizedImageURL(512))
-        if daily.model != model { daily.configure(with: model) }
+        let home = HomeViewModel.shared
+        let radio = home.radarPlaylists.first?.coverURL ?? home.newAlbums.first?.picUrl
+        let liked = AccountStore.shared.likedSongsPlaylist?.coverURL ?? home.radarPlaylists.last?.coverURL
+        let models = [
+            FeatureCardModel(kind: .daily, coverURL: dailyCover?.resizedImageURL(640)),
+            FeatureCardModel(kind: .fm, coverURL: radio?.resizedImageURL(640)),
+            FeatureCardModel(kind: .heartbeat, coverURL: liked?.resizedImageURL(640)),
+        ]
+        for (card, model) in zip(cards, models) where card.model != model {
+            card.configure(with: model)
+        }
     }
 }
 
@@ -246,7 +276,7 @@ private final class HomeSkeletonView: NSView {
             shelf.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         let inset = Theme.Layout.contentInset
-        addPinned(stack, insets: NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset))
+        addPinned(stack, insets: NSEdgeInsets(top: 40 + Theme.Layout.pageTopPadding, left: inset, bottom: inset, right: inset))
         wantsLayer = true
         layer?.masksToBounds = true
     }
@@ -255,7 +285,7 @@ private final class HomeSkeletonView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// A 120×20 title bar over six skeleton cards sized to fit the width.
+/// Use the same card count and spacing as the loaded shelf.
 private final class SkeletonShelfView: FlippedView {
     private let titleBar = ShimmerView(cornerRadius: 4)
     private var cards: [(cover: ShimmerView, line1: ShimmerView, line2: ShimmerView)] = []
@@ -263,13 +293,6 @@ private final class SkeletonShelfView: FlippedView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         addSubview(titleBar)
-        for _ in 0..<6 {
-            let card = (ShimmerView(), ShimmerView(cornerRadius: 4), ShimmerView(cornerRadius: 4))
-            addSubview(card.0)
-            addSubview(card.1)
-            addSubview(card.2)
-            cards.append(card)
-        }
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 20 + Theme.Layout.sectionHeaderSpacing
             + Theme.Layout.coverShelfHeight).isActive = true
@@ -281,7 +304,19 @@ private final class SkeletonShelfView: FlippedView {
     override func layout() {
         super.layout()
         titleBar.frame = NSRect(x: 0, y: 0, width: 120, height: 20)
-        let size = Theme.Layout.fittedShelfCardSize(availableWidth: bounds.width, leadingInset: 0)
+        let count = max(1, Int(((bounds.width + 16) / (Theme.Layout.cardSize + 16)).rounded()))
+        let size = max(1, floor((bounds.width + 16) / CGFloat(count) - 16))
+        while cards.count < count {
+            let card = (ShimmerView(), ShimmerView(cornerRadius: 4), ShimmerView(cornerRadius: 4))
+            addSubview(card.0)
+            addSubview(card.1)
+            addSubview(card.2)
+            cards.append(card)
+        }
+        while cards.count > count {
+            let card = cards.removeLast()
+            [card.cover, card.line1, card.line2].forEach { $0.removeFromSuperview() }
+        }
         var x: CGFloat = 0
         let top = 20 + Theme.Layout.sectionHeaderSpacing
         for card in cards {

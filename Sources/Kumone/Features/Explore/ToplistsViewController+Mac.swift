@@ -20,7 +20,7 @@ final class ToplistsViewController: NSViewController {
         (scrollView, collectionView) = CardGridPage.makeCollectionView(layout: layout)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addPinned(scrollView)
-        layout.sectionInset = NSEdgeInsets(top: Theme.Layout.contentInset, left: 0,
+        layout.sectionInset = NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0,
                                            bottom: Theme.Layout.contentInset + PageMetrics.playerClearance, right: 0)
         collectionView.register(ToplistCardItem.self, forItemWithIdentifier: ToplistCardItem.identifier)
         dataSource = NSCollectionViewDiffableDataSource<Int, ToplistItem>(collectionView: collectionView) {

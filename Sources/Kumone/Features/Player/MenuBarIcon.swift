@@ -1,35 +1,34 @@
 #if os(macOS)
 import AppKit
 
-/// A monochrome tracing of the interlocking loops in Kumone's app icon.
+/// The open note in AppIcon.icon, drawn as a template for the menu bar.
 enum MenuBarIcon {
     static let image: NSImage = {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: 11.9, y: 15.5))
-            path.curve(to: NSPoint(x: 12.7, y: 2.2),
-                       controlPoint1: NSPoint(x: 17.8, y: 12.8), controlPoint2: NSPoint(x: 18.3, y: 5.4))
-            path.curve(to: NSPoint(x: 1.9, y: 8.7),
-                       controlPoint1: NSPoint(x: 8.2, y: -0.4), controlPoint2: NSPoint(x: 1.8, y: 2.8))
-            path.curve(to: NSPoint(x: 9.4, y: 12.9),
-                       controlPoint1: NSPoint(x: 1.8, y: 13.7), controlPoint2: NSPoint(x: 5.1, y: 15.2))
-            path.curve(to: NSPoint(x: 11.2, y: 6.2),
-                       controlPoint1: NSPoint(x: 12.5, y: 11.1), controlPoint2: NSPoint(x: 13.1, y: 7.8))
-            path.curve(to: NSPoint(x: 6.5, y: 7.9),
-                       controlPoint1: NSPoint(x: 9.1, y: 4.1), controlPoint2: NSPoint(x: 6.7, y: 5.7))
-            path.curve(to: NSPoint(x: 6.8, y: 16.9),
-                       controlPoint1: NSPoint(x: 6.2, y: 10.3), controlPoint2: NSPoint(x: 9.9, y: 16.4))
-            path.curve(to: NSPoint(x: 4.7, y: 16.3),
-                       controlPoint1: NSPoint(x: 5.7, y: 17.1), controlPoint2: NSPoint(x: 5.0, y: 16.6))
-            path.lineWidth = 1.7
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            NSColor.black.setStroke()
-            path.stroke()
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.translateBy(x: bounds.midX, y: bounds.midY)
+            context.scaleBy(x: 0.095, y: 0.095)
+            context.translateBy(x: -129, y: -126.5)
+            context.move(to: CGPoint(x: 150, y: 161))
+            context.addCurve(to: CGPoint(x: 90, y: 209), control1: CGPoint(x: 150, y: 184), control2: CGPoint(x: 120, y: 209))
+            context.addCurve(to: CGPoint(x: 60, y: 184), control1: CGPoint(x: 72, y: 209), control2: CGPoint(x: 60, y: 200))
+            context.addCurve(to: CGPoint(x: 120, y: 136), control1: CGPoint(x: 60, y: 161), control2: CGPoint(x: 90, y: 136))
+            context.addQuadCurve(to: CGPoint(x: 130, y: 137), control: CGPoint(x: 125, y: 136))
+            context.addLine(to: CGPoint(x: 130, y: 54))
+            context.addCurve(to: CGPoint(x: 146, y: 46), control1: CGPoint(x: 130, y: 44), control2: CGPoint(x: 137, y: 41))
+            context.addCurve(to: CGPoint(x: 198, y: 94), control1: CGPoint(x: 168, y: 63), control2: CGPoint(x: 198, y: 70))
+            context.addCurve(to: CGPoint(x: 175, y: 127), control1: CGPoint(x: 198, y: 107), control2: CGPoint(x: 190, y: 119))
+            context.addCurve(to: CGPoint(x: 171, y: 122), control1: CGPoint(x: 171, y: 129), control2: CGPoint(x: 168, y: 126))
+            context.addCurve(to: CGPoint(x: 150, y: 74), control1: CGPoint(x: 190, y: 100), control2: CGPoint(x: 181, y: 87))
+            context.closePath()
+            context.setFillColor(NSColor.black.cgColor)
+            context.fillPath()
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Kumone"
+        image.accessibilityDescription = AppVersionInfo.name
         return image
     }()
 }

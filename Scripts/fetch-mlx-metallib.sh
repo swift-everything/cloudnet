@@ -20,7 +20,7 @@
 #   Scripts/fetch-mlx-metallib.sh [destination-dir]
 #
 #   destination-dir defaults to .build/release (where `swift build -c release
-#   --product Kumone` puts the app binary). MLX looks for `mlx.metallib` next to the
+#   --product cloudnet` puts the app binary). MLX looks for `mlx.metallib` next to the
 #   running executable, so the metallib must sit beside whichever binary you intend
 #   to run — repeat for .build/debug, or for a packaged app's Contents/MacOS.
 #   Scripts/build-app.sh compresses the kernels in a signed resource framework.
@@ -38,7 +38,7 @@ DESTINATION="${1:-$REPO_ROOT/.build/release}"
 
 if [ ! -d "$DESTINATION" ]; then
     echo "error: destination directory does not exist: $DESTINATION" >&2
-    echo "hint: run 'swift build -c release --product Kumone' first" >&2
+    echo "hint: run 'swift build -c release --product cloudnet' first" >&2
     exit 1
 fi
 

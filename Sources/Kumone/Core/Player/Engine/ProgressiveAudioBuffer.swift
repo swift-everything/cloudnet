@@ -21,7 +21,7 @@ final class ProgressiveAudioBuffer {
         let writer = try FileHandle(forWritingTo: url)
         do {
             reader = try FileHandle(forReadingFrom: url)
-            // A ranged stream cannot become a cache entry. Unlink its backing
+            // A temporary buffer is never a cache entry. Unlink its backing
             // file now; open descriptors keep it alive until playback releases
             // it, including when the process exits unexpectedly.
             if mirrorURL == nil { try FileManager.default.removeItem(at: url) }
@@ -45,6 +45,9 @@ final class ProgressiveAudioBuffer {
         byteCount += UInt64(data.count)
         if consuming { readOffset = byteCount }
     }
+
+    /// Reparse the original stream without disturbing the in-flight writer.
+    func rewind() { readOffset = 0 }
 
     func read(upToCount count: Int) throws -> Data {
         guard hasUnreadBytes else { return Data() }

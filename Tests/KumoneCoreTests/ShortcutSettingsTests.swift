@@ -126,6 +126,48 @@ struct ShortcutSettingsTests {
         #expect(restored.globalShortcuts.isEmpty)
     }
 
+    @Test func lyricShortcutsAreScopedAndRespectExistingBindings() throws {
+        let suite = "kumone-shortcuts-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Model settings saved before the lyric actions existed.
+        let oldBindings: [String: [ShortcutAction: UserShortcut]] = [
+            "app": [.toggleLike: .unassigned], "global": [:]
+        ]
+        defaults.set(try JSONEncoder().encode(oldBindings), forKey: ShortcutManager.bindingsKey)
+        let manager = ShortcutManager(userDefaults: defaults, hotKeys: ShortcutRegistryFixture())
+        let plus = try keyEvent(code: 24, key: "+", flags: [.command, .shift])
+        let equals = try keyEvent(code: 24, key: "=", flags: .command)
+        let minus = try keyEvent(code: 27, key: "-", flags: .command)
+        let zero = try keyEvent(code: 29, key: "0", flags: .command)
+        for event in [plus, equals, minus, zero] {
+            #expect(manager.matchingAction(for: event, editingText: false, lyricsVisible: false) == nil)
+            #expect(manager.matchingAction(for: event, editingText: true, lyricsVisible: true) == nil)
+        }
+        func match(_ event: NSEvent) -> ShortcutAction? {
+            manager.matchingAction(for: event, editingText: false, lyricsVisible: true)
+        }
+        #expect(match(plus) == .increaseLyricsSize)
+        #expect(match(equals) == .increaseLyricsSize)
+        #expect(match(try keyEvent(code: 69, key: "+", flags: [.command, .numericPad])) == .increaseLyricsSize)
+        #expect(match(minus) == .decreaseLyricsSize)
+        #expect(match(zero) == .resetLyricsSize)
+        #expect(match(try keyEvent(code: 24, key: "=")) == nil)
+        #expect(match(try keyEvent(code: 24, key: "+", flags: [.command, .option])) == nil)
+        #expect(manager.shortcut(for: .toggleLike, isGlobal: false) == .unassigned)
+        #expect(manager.globalShortcuts.isEmpty)
+
+        try manager.setShortcut(.init(key: "=", modifiers: .command), for: .toggleLike, isGlobal: false)
+        #expect(match(equals) == .toggleLike)
+        try manager.clearShortcut(for: .toggleLike, isGlobal: false)
+        try manager.setShortcut(.init(key: "j", modifiers: .command), for: .increaseLyricsSize, isGlobal: false)
+        #expect(match(try keyEvent(code: 38, key: "j", flags: .command)) == .increaseLyricsSize)
+        #expect(match(plus) == nil)
+        #expect(match(equals) == nil)
+        try manager.clearShortcut(for: .resetLyricsSize, isGlobal: false)
+        #expect(match(zero) == nil)
+    }
+
     @Test func emptyKeyEventsDoNotMatchUnassignedActions() throws {
         let suite = "kumone-shortcuts-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

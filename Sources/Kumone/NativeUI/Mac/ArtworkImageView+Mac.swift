@@ -24,6 +24,7 @@ final class ArtworkImageView: NSView {
     /// The placeholder glyph's largest point size.
     var placeholderSymbolSize: CGFloat = 20 { didSet { needsLayout = true } }
 
+    var onImageChange: ((NSImage?) -> Void)?
     private(set) var image: NSImage?
     private let imageLayer = CALayer()
     private let glyphView = NSImageView()
@@ -96,6 +97,7 @@ final class ArtworkImageView: NSView {
     /// Shows `image` right away (e.g. one already decoded elsewhere).
     func setImage(_ image: NSImage?, animated: Bool = false) {
         self.image = image
+        onImageChange?(image)
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
         if animated, !MacMotion.reduceMotion {

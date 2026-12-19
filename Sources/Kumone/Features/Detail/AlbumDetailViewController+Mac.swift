@@ -5,9 +5,15 @@
 // below. Offline (or after a failed load) with songs saved, the page shows
 // those downloads instead (`DownloadedMusicViewController`).
 import AppKit
+import Combine
 
 final class AlbumDetailViewController: NSViewController {
+    @Published private(set) var coverImage: NSImage?
     private let model: AlbumPageModel
+    private let condensed = GlassBackgroundView(shape: .capsule)
+    private let smallCover = NSImageView()
+    private let albumLabel = NSTextField.label(font: .systemFont(ofSize: 13, weight: .semibold))
+    private var scrollToken: AnyCancellable?
     private let list = TrackListController(style: .albumTrack)
     private var savedPage: DownloadedMusicViewController?
     private var header: DetailHeaderView?
@@ -39,6 +45,46 @@ final class AlbumDetailViewController: NSViewController {
         list.view.frame = view.bounds
         list.view.autoresizingMask = [.width, .height]
         view.addSubview(list.view)
+        condensed.isHidden = true
+        condensed.contentView.addSubview(smallCover)
+        condensed.contentView.addSubview(albumLabel)
+        albumLabel.lineBreakMode = .byTruncatingTail
+        smallCover.imageScaling = .scaleProportionallyUpOrDown
+        smallCover.wantsLayer = true
+        smallCover.layer?.cornerRadius = 5
+        smallCover.layer?.masksToBounds = true
+        view.addSubview(condensed)
+        scrollToken = NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: list.scrollView.contentView)
+            .sinkOnMain { [weak self] _ in self?.updateCompactHeader() }
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateCompactHeader()
+    }
+
+    private func updateCompactHeader() {
+        guard let header, let album = model.album, savedPage == nil else { condensed.isHidden = true; return }
+        let y = list.scrollView.contentView.bounds.minY + list.scrollView.contentInsets.top
+        let side = max(1, header.cover.bounds.width)
+        let progress = min(1, max(0, y / side))
+        let inset = MacMotion.reduceMotion ? 0 : side * 0.5 * progress
+        let scale = MacMotion.reduceMotion ? 1 : (1 - progress * 0.55)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        var t = CATransform3DMakeTranslation(inset * 0.55, inset * 0.55, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        header.cover.layer?.transform = t
+        CATransaction.commit()
+        condensed.isHidden = progress <= 0.68
+        guard !condensed.isHidden else { return }
+        condensed.alphaValue = min(1, (progress - 0.68) / 0.32)
+        albumLabel.stringValue = album.name
+        smallCover.image = coverImage
+        let width = max(72, min(view.bounds.width - 170, 350, ceil(albumLabel.textSize.width) + 62))
+        condensed.frame = CGRect(x: floor((view.bounds.width-width)/2), y: view.bounds.height - 45, width: width, height: 36)
+        smallCover.frame = CGRect(x: 7, y: 5, width: 26, height: 26)
+        albumLabel.frame = CGRect(x: 41, y: 9, width: width-55, height: 18)
     }
 
     override func viewDidLoad() {
@@ -67,11 +113,12 @@ final class AlbumDetailViewController: NSViewController {
         if kind != headerKind {
             headerKind = kind
             header = nil
+            coverImage = nil
             switch kind {
             case .loaded(let subscribe):
-                list.setHeader(makeHeader(subscribe: subscribe), insets: NSEdgeInsets(top: 16, left: 24, bottom: 20, right: 24))
+                list.setHeader(makeHeader(subscribe: subscribe), insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 24, bottom: 20, right: 24))
             case .loading:
-                list.setHeader(DetailHeaderSkeleton(), insets: NSEdgeInsets(top: 16, left: 24, bottom: 20, right: 24))
+                list.setHeader(DetailHeaderSkeleton(), insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 24, bottom: 20, right: 24))
             case .error(let message):
                 list.setHeader(PageStateView.error(message) { [weak self] in self?.model.load() })
             case .none:
@@ -79,6 +126,7 @@ final class AlbumDetailViewController: NSViewController {
             }
         }
         updateHeader()
+        updateCompactHeader()
         if model.tracks != shownTracks {
             shownTracks = model.tracks
             list.setTracks(model.tracks)
@@ -99,11 +147,13 @@ final class AlbumDetailViewController: NSViewController {
             view.addSubview(page.view)
             savedPage = page
             list.view.isHidden = true
+            NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: view)
         } else if !model.showsSavedCollection, let page = savedPage {
             page.view.removeFromSuperview()
             page.removeFromParent()
             savedPage = nil
             list.view.isHidden = false
+            NotificationCenter.default.post(name: .pageScrollVisibilityDidChange, object: view)
         }
     }
 
@@ -126,8 +176,17 @@ final class AlbumDetailViewController: NSViewController {
         share.onPress = { [weak self, weak share] in share?.presentShare(self?.model.shareURL) }
         share.setAccessibilityIdentifier("album-share")
         header.actionRow.addArrangedSubview(share)
+        header.cover.onImageChange = { [weak self] image in self?.coverImage = image; self?.smallCover.image = image }
         self.header = header
         return header
+    }
+
+    func setGradientActive(_ active: Bool) {
+        // Keep the artist link distinct from warm artwork in both appearances.
+        header?.setArtistColor(active ? .dynamic(
+            light: .sRGB(red: 0.53, green: 0.04, blue: 0.13),
+            dark: .sRGB(red: 1.0, green: 0.75, blue: 0.76)
+        ) : NativeTheme.accent)
     }
 
     private func updateHeader() {

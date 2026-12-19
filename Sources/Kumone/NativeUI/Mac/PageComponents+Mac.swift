@@ -167,7 +167,7 @@ final class SkeletonBlock: NSView {
     }
 
     private func startAnimating() {
-        guard window != nil, bounds.width > 0, !MacMotion.reduceMotion else { return }
+        guard window != nil, bounds.width > 0, !MacMotion.reduceMotion, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         shimmer.removeAnimation(forKey: "sweep")
         let sweep = CABasicAnimation(keyPath: "position.x")
         let width = bounds.width
@@ -398,6 +398,29 @@ final class SpinnerRow: NSView {
 }
 
 /// A vertical stack whose arranged subviews fill its width (page headers).
+final class TrackRowsSkeleton: FlippedView {
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 280) }
+    var inset: CGFloat = 0
+
+    override func layout() {
+        super.layout()
+        if subviews.isEmpty {
+            for _ in 0..<15 {
+                let block = SkeletonBlock(cornerRadius: 5)
+                block.translatesAutoresizingMaskIntoConstraints = true
+                addSubview(block)
+            }
+        }
+        let side: CGFloat = 40
+        for row in 0..<5 {
+            let y = CGFloat(row) * 56 + 9
+            subviews[row*3].frame = CGRect(x: inset, y: y, width: side, height: side)
+            subviews[row*3+1].frame = CGRect(x: inset + 54, y: y+4, width: bounds.width * (row % 2 == 0 ? 0.32 : 0.25), height: 12)
+            subviews[row*3+2].frame = CGRect(x: inset + 54, y: y+26, width: bounds.width * 0.15, height: 9)
+        }
+    }
+}
+
 final class PageStack: NSStackView {
     init(_ views: [NSView] = [], spacing: CGFloat) {
         super.init(frame: .zero)

@@ -10,7 +10,7 @@ import Combine
 ///          Artist (11, secondary)
 ///          0:42 / 3:15 (10, monospaced digits)
 /// ───────────────────────────────────────────
-/// 打开 Kumone                              ⋯   ← 11pt, 20pt tall
+/// 打开 cloudnet                              ⋯   ← 11pt, 20pt tall
 /// ───────────────────────────────────────────   ← only while a toast shows
 /// toast message (11, up to two lines)
 /// ```
@@ -85,7 +85,7 @@ final class MenuBarPlayerViewController: NSViewController {
         top.spacing = 10
 
         openButton.isBordered = false
-        openButton.attributedTitle = NSAttributedString(string: String(localized: "打开 Kumone"), attributes: [
+        openButton.attributedTitle = NSAttributedString(string: String(localized: "打开 \(AppVersionInfo.name)"), attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
         ])
         openButton.target = self
@@ -175,7 +175,7 @@ final class MenuBarPlayerViewController: NSViewController {
     private func apply(track: Track?) {
         self.track = track
         let title = track?.name ?? String(localized: "暂无播放")
-        let artist = track?.artistNames ?? "Kumone"
+        let artist = track?.artistNames ?? AppVersionInfo.name
         titleLabel.stringValue = title
         titleLabel.toolTip = title
         artistLabel.stringValue = artist
@@ -261,7 +261,7 @@ final class MenuBarPlayerViewController: NSViewController {
             AppRouter.shared.presentSettings()
         }
         menu.addItem(.separator())
-        item(String(localized: "退出 Kumone")) {
+        item(String(localized: "退出 \(AppVersionInfo.name)")) {
             NSApp.terminate(nil)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)

@@ -18,7 +18,14 @@ final class NowPlayingOverlay {
     var chromeWindow: (() -> NSWindow?)?
 
     private let container = NowPlayingContainerView()
+    weak var source: NSView?
+    var thumbnail: (() -> NSImage?)?
+    // AppKit can reorder a layer-backed view's unmanaged sublayers underneath
+    // its child views. Keep the travelling cover above the entire fading page.
+    private let coverPlane = PassthroughView()
+    private var flight: CALayer?
     private var host: NowPlayingViewController?
+    var isShowingLyrics: Bool { host?.isShowingLyrics == true }
     /// The last page, detached while closed, for the next opening.
     private var parked: NowPlayingViewController?
     private var isDismissing = false
@@ -66,6 +73,10 @@ final class NowPlayingOverlay {
 
     func install(in view: NSView) {
         view.addSubview(container)
+        coverPlane.wantsLayer = true
+        coverPlane.layer?.zPosition = 1
+        coverPlane.isHidden = true
+        view.addSubview(coverPlane, positioned: .above, relativeTo: container)
         wantsPresented = PlayerService.shared.showNowPlaying
         if wantsPresented, MainWindowVisibility.shared.isOnScreen { present(animated: false) }
     }
@@ -73,6 +84,7 @@ final class NowPlayingOverlay {
     func layout(in bounds: NSRect) {
         let firstLayout = container.bounds.width == 0 && bounds.width > 0
         container.frame = bounds
+        coverPlane.frame = bounds
         if firstLayout { schedulePrebuild() }
         host?.view.frame = container.bounds
     }
@@ -109,7 +121,7 @@ final class NowPlayingOverlay {
         if let host, isDismissing {
             // Reversed mid-way: bring it back up.
             isDismissing = false
-            host.view.layer?.removeAllAnimations()
+            host.activity()
             animate(host.view, up: true, animated: animated)
             return
         }
@@ -128,7 +140,10 @@ final class NowPlayingOverlay {
         // begins from a finished first frame instead of waiting on it.
         controller.view.layoutSubtreeIfNeeded()
         host = controller
+        container.activity = { [weak controller] in controller?.activity() }
         container.isActive = true
+        container.window?.acceptsMouseMovedEvents = true
+        controller.activity()
         container.window?.invalidateCursorRects(for: container)
         animate(controller.view, up: true, animated: animated)
         controller.view.window?.makeFirstResponder(controller.view)
@@ -141,15 +156,20 @@ final class NowPlayingOverlay {
     private func dismiss(animated: Bool) {
         guard let host, !isDismissing else { return }
         isDismissing = true
+        host.endIdle()
         #if DEBUG
         if animated { FramePacingProbe.shared.measure("dismiss", in: container) }
         #endif
         animate(host.view, up: false, animated: animated) { [weak self] in
             guard let self, self.isDismissing, self.host === host else { return }
             host.view.removeFromSuperview()
+            host.view.layer?.removeAnimation(forKey: "nowPlaying")
+            host.view.layer?.opacity = 1
+            host.view.layer?.transform = CATransform3DIdentity
             self.host = nil
             if MainWindowVisibility.shared.isOnScreen { self.parked = host }
             self.isDismissing = false
+            self.container.activity = nil
             self.container.isActive = false
             self.container.window?.invalidateCursorRects(for: self.container)
             let handlers = self.dismissalHandlers
@@ -159,12 +179,90 @@ final class NowPlayingOverlay {
     }
 
     private func animate(_ view: NSView, up: Bool, animated: Bool, completion: (() -> Void)? = nil) {
+        let interrupted = flight?.presentation()?.frame
+        let radius = flight?.presentation()?.cornerRadius
+        let oldFlight = flight
+        flight = nil
+        oldFlight?.removeFromSuperlayer()
+        func restoreEndpoints() {
+            coverPlane.isHidden = true
+            source?.alphaValue = 1
+            host?.coverView?.alphaValue = 1
+        }
         guard let layer = view.layer, animated, !MacMotion.reduceMotion else {
+            restoreEndpoints()
+            view.layer?.removeAnimation(forKey: "nowPlaying")
             view.layer?.transform = CATransform3DIdentity
             view.layer?.opacity = 1
             completion?()
             return
         }
+        if let host, let cover = host.coverView, let source,
+           let image = NowPlayingArtworkStore.shared.artwork ?? thumbnail?(),
+           let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let surface = coverPlane.layer, !cover.bounds.isEmpty, !source.bounds.isEmpty {
+            let small = source.convert(source.bounds, to: coverPlane)
+            let inset = cover.bounds.width * (1 - host.coverScale) / 2
+            let large = cover.convert(cover.bounds.insetBy(dx: inset, dy: inset), to: coverPlane)
+            let start = interrupted ?? (up ? small : large)
+            let end = up ? large : small
+            let floating = CALayer()
+            floating.name = "KumoneCoverTransition"
+            floating.contents = bitmap
+            floating.opacity = 1
+            floating.contentsGravity = .resizeAspectFill
+            floating.cornerCurve = .continuous
+            floating.masksToBounds = true
+            floating.frame = end
+            floating.cornerRadius = up ? 10 : 6
+            let opacity = layer.presentation()?.opacity
+            let wasMoving = layer.animation(forKey: "nowPlaying") != nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            host.prepareCover(image)
+            surface.addSublayer(floating)
+            coverPlane.isHidden = false
+            source.alphaValue = 0
+            cover.alphaValue = 0
+            flight = floating
+            let duration = 0.44
+            let ease = CAMediaTimingFunction(controlPoints: 0.22, 0.78, 0.18, 1)
+            CATransaction.setCompletionBlock { [weak self, weak floating] in
+                guard let self, let floating, self.flight === floating else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                source.alphaValue = 1
+                cover.alphaValue = 1
+                floating.removeFromSuperlayer()
+                self.flight = nil
+                self.coverPlane.isHidden = true
+                CATransaction.commit()
+                completion?()
+            }
+            func animate(_ key: String, _ from: Any, _ to: Any, on target: CALayer) {
+                let anim = CABasicAnimation(keyPath: key)
+                anim.fromValue = from
+                anim.toValue = to
+                anim.duration = duration
+                anim.timingFunction = ease
+                target.add(anim, forKey: key == "opacity" ? "nowPlaying" : key)
+            }
+            layer.transform = CATransform3DIdentity
+            layer.opacity = up ? 1 : 0
+            animate("opacity", wasMoving ? (opacity ?? 1) : (up ? Float(0) : 1), layer.opacity, on: layer)
+            animate("position", CGPoint(x: start.midX, y: start.midY), floating.position, on: floating)
+            animate("bounds", CGRect(origin: .zero, size: start.size), floating.bounds, on: floating)
+            animate("cornerRadius", radius ?? (up ? 6 : 10), floating.cornerRadius, on: floating)
+            let reveal = CABasicAnimation(keyPath: "transform.scale")
+            reveal.fromValue = up ? 1.09 : 1
+            reveal.toValue = up ? 1 : 1.09
+            reveal.duration = duration
+            reveal.timingFunction = ease
+            host.animateBackdrop(reveal)
+            CATransaction.commit()
+            return
+        }
+        restoreEndpoints()
         let height = container.bounds.height
         let presentation = layer.presentation()
         let currentY = (presentation?.value(forKeyPath: "transform.translation.y") as? CGFloat) ?? (up ? height : 0)
@@ -194,7 +292,8 @@ final class NowPlayingOverlay {
 /// Holds the now-playing page; transparent to clicks while empty. Claims the
 /// arrow cursor over the whole page: AppKit cursor rects ignore hit-testing,
 /// so the page's cursor would otherwise leak from views beneath (#6).
-private final class NowPlayingContainerView: FlippedView {
+final class NowPlayingContainerView: FlippedView {
+    var activity: (() -> Void)?
     var isActive = false
 
     override init(frame frameRect: NSRect) {
@@ -208,6 +307,29 @@ private final class NowPlayingContainerView: FlippedView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isActive else { return nil }
         return super.hitTest(point)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (window as? MainAppWindow)?.nowPlayingContainer = self
+    }
+
+    /// AppKit can look behind transparent views for a contextual menu. Only
+    /// search the player's hit path, including comment cells and audio output.
+    func handleContextClick(_ event: NSEvent) -> Bool {
+        guard isActive, let window, window === event.window,
+              event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+              let superview, bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+
+        var target = hitTest(superview.convert(event.locationInWindow, from: nil))
+        while let view = target, view !== self {
+            if let menu = view.menu(for: event) {
+                NSMenu.popUpContextMenu(menu, with: event, for: view)
+                break
+            }
+            target = view.superview
+        }
+        return true
     }
 
     override func resetCursorRects() {
@@ -322,44 +444,31 @@ final class PlayerPanelHost: FlippedView {
 
 // MARK: - Ambient tint
 
-/// A non-interactive artwork tint over the page column (band included): a
-/// linear wash of the artwork's two colours and a glow from the top-trailing
-/// corner, faint enough to keep materials and controls readable. Colours and
-/// intensity crossfade over 0.6s.
+/// A single cover gradient for album pages and playback. The shell supplies
+/// the visible page's palette, shared across both sidebar layouts.
 @MainActor
 final class AmbientTintView: NSView {
     private let wash = CAGradientLayer()
-    private let glow = CAGradientLayer()
-    private var colors: ArtworkColors = .fallback
+    private let fade = CAGradientLayer()
+    private var colors: ArtworkColors?
     private var intensity: Double = 1
-    private var bag = CancellableBag()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        wash.startPoint = CGPoint(x: 0.08, y: 0.86)
+        wash.endPoint = CGPoint(x: 0.96, y: 0.54)
+        wash.locations = [0, 0.40, 1]
+        wash.opacity = 0
+        // Non-flipped coordinates. Fade both hues independently of their
+        // horizontal mix so the rows below the header stay readable.
+        fade.startPoint = CGPoint(x: 0.5, y: 1)
+        fade.endPoint = CGPoint(x: 0.5, y: 0)
+        fade.locations = [0, 0.30, 0.66, 1]
+        fade.colors = [1.0, 0.83, 0.27, 0.0].map { NSColor(white: 0, alpha: $0).cgColor }
+        wash.mask = fade
         layer?.addSublayer(wash)
-        layer?.addSublayer(glow)
-        // Non-flipped: (0, 1) is the top-leading corner.
-        wash.startPoint = CGPoint(x: 0, y: 1)
-        wash.endPoint = CGPoint(x: 1, y: 0)
-        glow.type = .radial
         setAccessibilityElement(false)
-        let settings = SettingsManager.shared
-        settings.$showMainWindowAmbientBackground
-            .sinkDistinctOnMain { [weak self] on in self?.isHidden = !on }
-            .store(in: &bag)
-        settings.$mainWindowAmbientBackgroundIntensity
-            .sinkDistinctOnMain { [weak self] value in
-                self?.intensity = value
-                self?.apply(animated: true)
-            }
-            .store(in: &bag)
-        NowPlayingArtworkStore.shared.$colors
-            .sinkDistinctOnMain { [weak self] colors in
-                self?.colors = colors
-                self?.apply(animated: true)
-            }
-            .store(in: &bag)
     }
 
     @available(*, unavailable)
@@ -367,17 +476,22 @@ final class AmbientTintView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    func setGradient(_ colors: ArtworkColors?, intensity: Double) {
+        guard self.colors != colors || self.intensity != intensity else { return }
+        let changedCover = colors != self.colors
+        self.colors = colors
+        self.intensity = intensity
+        apply(animated: changedCover)
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        wash.frame = bounds
-        glow.frame = bounds
-        glow.startPoint = CGPoint(x: 1, y: 1)
-        let width = max(bounds.width, 1), height = max(bounds.height, 1)
-        glow.endPoint = CGPoint(x: 1 + 680 / width, y: 1 + 680 / height)
+        let depth = min(bounds.height, max(500, min(680, bounds.height * 0.78)))
+        wash.frame = NSRect(x: 0, y: bounds.maxY - depth, width: bounds.width, height: depth)
+        fade.frame = wash.bounds
         CATransaction.commit()
-        apply(animated: false)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -387,17 +501,34 @@ final class AmbientTintView: NSView {
 
     private func apply(animated: Bool) {
         let isDark = effectiveAppearance.isDark
-        let primary = colors.primaryColor
-        let secondary = colors.secondaryColor
-        let glowOpacity = MainWindowAmbientOpacity.glow(isDark: isDark, intensity: intensity)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated && !MacMotion.reduceMotion ? 0.6 : 0)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
         CATransaction.setDisableActions(!animated || MacMotion.reduceMotion)
-        wash.colors = [primary.cgColor, secondary.cgColor]
-        wash.opacity = Float(MainWindowAmbientOpacity.gradient(isDark: isDark, intensity: intensity))
-        glow.colors = [primary.withAlphaComponent(glowOpacity).cgColor, primary.withAlphaComponent(0).cgColor]
+        CATransaction.setAnimationDuration(0.5)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        if let colors {
+            let leading = albumTint(colors.primaryColor, isDark: isDark)
+            let trailing = albumTint(colors.secondaryColor, isDark: isDark)
+            wash.colors = [leading.cgColor, leading.withAlphaComponent(0.74).cgColor,
+                           trailing.withAlphaComponent(0.90).cgColor]
+            // At 100% match the album page. Above it use the remaining
+            // opacity range to keep even the 150% setting translucent.
+            let base = isDark ? 0.78 : 0.64
+            wash.opacity = Float(intensity <= 1 ? base * intensity : base + (1 - base) * (intensity - 1))
+        } else {
+            wash.opacity = 0
+        }
         CATransaction.commit()
+    }
+
+    private func albumTint(_ color: NSColor, isDark: Bool) -> NSColor {
+        let saturation = color.saturationComponent
+        let brightness = color.brightnessComponent
+        if saturation < 0.08 {
+            return NSColor(white: (isDark ? 0.33 : 0.43) + 0.24 * brightness, alpha: 1)
+        }
+        // Lift shadow detail in dark covers and limit the luminance under text.
+        return .sRGB(hue: color.hueComponent, saturation: min(0.82, 0.15 + saturation * 1.05),
+                     brightness: (isDark ? 0.42 : 0.76) + 0.18 * brightness)
     }
 }
 

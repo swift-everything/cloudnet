@@ -11,6 +11,7 @@ final class SettingsViewController: NSViewController {
     private let account = AccountStore.shared
     private var bag = CancellableBag()
     private let form = FormScrollView()
+    var category = 0
     private var autoMix: AutoMixSettingsRows?
     private var sources: AudioSourcesSettingsSection?
     private var sync: SyncSettingsRows?
@@ -18,6 +19,17 @@ final class SettingsViewController: NSViewController {
     override func loadView() {
         title = String(localized: "设置")
         view = form
+        if category == 0 { buildAppearance(); return }
+        if category == 2 { buildStorage(); buildDownloads(); return }
+        if category == 3 { buildGeneral(); buildUpdates(); buildFooter(); return }
+        if category == 5 { buildMCP(); return }
+        if category == 4 {
+            let sync = SyncSettingsRows(presentingWindow: { [weak self] in self?.view.window })
+            self.sync = sync
+            form.add(sync.section)
+            buildAccount()
+            return
+        }
         buildPlayback()
         let autoMix = AutoMixSettingsRows()
         self.autoMix = autoMix
@@ -28,15 +40,6 @@ final class SettingsViewController: NSViewController {
         settings.$enableUnblock
             .sinkDistinctOnMain { [weak sources] enabled in sources?.setShown(enabled) }
             .store(in: &bag)
-        buildAppearance()
-        buildStorage()
-        buildGeneral()
-        let sync = SyncSettingsRows(presentingWindow: { [weak self] in self?.view.window })
-        self.sync = sync
-        form.add(sync.section)
-        buildAccount()
-        buildUpdates()
-        buildFooter()
     }
 
     override func viewWillAppear() {
@@ -92,7 +95,6 @@ final class SettingsViewController: NSViewController {
         section.add(toggleRow(String(localized: "灰色歌曲解锁"), \.enableUnblock, \.$enableUnblock))
         section.add(FormCaptionRow(String(localized: "无版权或下架歌曲将从已启用音源中匹配播放")))
         form.add(section)
-        buildDownloads()
     }
 
     // MARK: 下载 (#256)
@@ -111,9 +113,29 @@ final class SettingsViewController: NSViewController {
 
     private func buildAppearance() {
         let section = FormSection(String(localized: "外观"))
+        section.add(pickerRow(String(localized: "歌曲列表密度"),
+                              options: [(String(localized: "紧凑"), -1), (String(localized: "标准"), 0), (String(localized: "宽松"), 1)],
+                              \.listDensity, \.$listDensity))
+        section.add(toggleRow(String(localized: "进度条歌词预览"), \.showsSeekPreview, \.$showsSeekPreview))
         section.add(pickerRow(String(localized: "主题"),
                               options: AppAppearance.allCases.map { ($0.displayName, $0) },
                               \.appearance, \.$appearance))
+        section.add(pickerRow(String(localized: "侧边栏样式"),
+                              options: MacSidebarStyle.allCases.map { ($0.displayName, $0) },
+                              \.macSidebarStyle, \.$macSidebarStyle))
+        section.add(toggleRow(String(localized: "专辑封面渐变背景"),
+                              \.albumCoverGradient, \.$albumCoverGradient))
+        section.add(toggleRow(String(localized: "主界面背景跟随歌曲封面"),
+                              \.showMainWindowAmbientBackground, \.$showMainWindowAmbientBackground))
+        let intensity = AmbientIntensityRow(settings: settings)
+        section.add(intensity)
+        settings.$showMainWindowAmbientBackground
+            .sinkDistinctOnMain { [weak intensity] in intensity?.isHidden = !$0 }
+            .store(in: &bag)
+
+        section.add(FormNavigationRow(String(localized: "自定义侧边栏"), symbol: "sidebar.left") { [weak self] in
+            self?.settingsNavigation?.push(SidebarCustomizationViewController())
+        })
         // macOS only renders two now-playing layouts — 黑胶 and the regular
         // page; the iOS 沉浸/简洁 options all fall back to the regular page
         // here, so offering four was misleading (#105). Map any non-vinyl
@@ -134,14 +156,6 @@ final class SettingsViewController: NSViewController {
         section.add(LyricsFontScaleRow(settings: settings))
         section.add(toggleRow(String(localized: "显示热搜"), subtitle: String(localized: "在搜索页显示热搜榜"),
                               \.showHotSearch, \.$showHotSearch))
-
-        section.add(toggleRow(String(localized: "主界面环境色"),
-                              \.showMainWindowAmbientBackground, \.$showMainWindowAmbientBackground))
-        let intensity = AmbientIntensityRow(settings: settings)
-        section.add(intensity)
-        settings.$showMainWindowAmbientBackground
-            .sinkDistinctOnMain { [weak intensity] in intensity?.isHidden = !$0 }
-            .store(in: &bag)
 
         section.add(toggleRow(String(localized: "桌面歌词"), \.showDesktopLyrics, \.$showDesktopLyrics))
         let centered = toggleRow(String(localized: "桌面歌词水平居中"), \.desktopLyricsCentered, \.$desktopLyricsCentered)
@@ -164,6 +178,12 @@ final class SettingsViewController: NSViewController {
     }
 
     private func buildGeneral() {
+        let listening = FormSection(String(localized: "听歌统计"))
+        listening.add(toggleRow(String(localized: "在此 Mac 上记录收听"), \.listeningLog, \.$listeningLog))
+        listening.add(FormNavigationRow(String(localized: "听歌统计"), symbol: "chart.bar.fill") { [weak self] in
+            self?.presentAsSheet(ListeningReportController())
+        })
+        form.add(listening)
         let section = FormSection(String(localized: "通用"))
         let menuBar = FormSwitch(accessibilityLabel: String(localized: "在菜单栏显示"))
         let key = SettingsManager.Keys.menuBarPlayer
@@ -179,6 +199,84 @@ final class SettingsViewController: NSViewController {
             self?.settingsNavigation?.push(ShortcutSettingsViewController())
         })
         form.add(section)
+    }
+
+    // MARK: AI 与 MCP
+
+    private func buildMCP() {
+        let server = MCPServer.shared
+        let title = String(localized: "启用本机 MCP")
+        let main = FormSwitch(accessibilityLabel: title) { server.setEnabled($0) }
+        let service = FormSection(nil, footer: String(localized: "把 Prompt 粘贴到支持本地 MCP 的 AI 客户端。仅在可信客户端使用，获准的数据可能发送给模型服务商。"))
+        service.add(FormControlRow(title, symbol: "sparkles", accessory: main))
+        let error = FormCaptionRow("", color: .systemRed)
+        service.add(error)
+        let copy = FormButton(String(localized: "复制 Prompt")) { Self.copyMCPPrompt() }
+        service.add(FormControlRow(String(localized: "连接 AI 客户端"), accessory: copy))
+        form.add(service)
+
+        let rights = FormSection(String(localized: "访问权限"), footer: String(localized: "新建歌单、添加或移除歌曲都需要在 \(AppVersionInfo.name) 中确认。"))
+        for grant in MCPGrant.allCases {
+            let toggle = FormSwitch(accessibilityLabel: grant.title) { server.set(grant, allowed: $0) }
+            toggle.isOn = server.allows(grant)
+            rights.add(FormControlRow(grant.title, accessory: toggle))
+        }
+        form.add(rights)
+
+        let connections = FormSection(String(localized: "连接与活动"))
+        let clients = FormNavigationRow(String(localized: "已连接的客户端"), value: "0") { [weak self] in
+            self?.showMCPList(String(localized: "已连接的客户端"), lines: server.clientNames)
+        }
+        let recent = FormNavigationRow(String(localized: "最近调用"), value: "0") { [weak self] in
+            self?.showMCPList(String(localized: "最近调用"), lines: server.log)
+        }
+        connections.add(clients)
+        connections.add(recent)
+        let rotate = FormButton(String(localized: "重置密钥"), destructive: true) { [weak self] in
+            guard let window = self?.view.window else { return }
+            let alert = NSAlert()
+            alert.messageText = String(localized: "断开所有客户端并重置密钥？")
+            alert.informativeText = String(localized: "旧连接将失效，需重新复制 Prompt 并配置客户端。")
+            alert.addButton(withTitle: String(localized: "取消"))
+            alert.addButton(withTitle: String(localized: "重置密钥"))
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertSecondButtonReturn { server.rotate() }
+            }
+        }
+        connections.add(FormControlRow(String(localized: "连接密钥"), accessory: rotate))
+        form.add(connections)
+        server.changed.prepend(()).sinkOnMain { _ in
+            main.isOn = server.enabled
+            copy.isEnabled = server.enabled
+            error.text = server.error ?? ""
+            error.isHidden = server.error == nil
+            clients.valueLabel.stringValue = String(server.clientNames.count)
+            recent.valueLabel.stringValue = String(server.log.count)
+        }.store(in: &bag)
+    }
+
+    private static func copyMCPPrompt() {
+        guard let prompt = try? MCPServer.shared.setupPrompt() else {
+            ToastCenter.shared.show(String(localized: "无法生成 Prompt，请检查 MCP 是否已启用。"))
+            return
+        }
+        let item = NSPasteboardItem()
+        item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        item.setString(prompt, forType: .string)
+        let board = NSPasteboard.general
+        board.clearContents()
+        let copied = board.writeObjects([item])
+        ToastCenter.shared.show(copied ? String(localized: "已复制 Prompt") : String(localized: "复制失败，请重试。"))
+    }
+
+    private func showMCPList(_ title: String, lines: [String]) {
+        guard let window = view.window else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        if lines.isEmpty { alert.informativeText = String(localized: "暂无记录") }
+        else { alert.accessoryView = MCPTextView.make(lines) }
+        alert.addButton(withTitle: String(localized: "完成"))
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: 账号
@@ -211,6 +309,7 @@ final class SettingsViewController: NSViewController {
     // MARK: 更新
 
     private func buildUpdates() {
+        guard UpdaterManager.isConfigured else { return }
         let section = FormSection(String(localized: "更新"))
         section.add(toggleRow(String(localized: "启动时自动检查更新"), \.autoCheckUpdates, \.$autoCheckUpdates))
         section.add(FormCaptionRow(String(localized: "关闭后启动不再自动弹出更新提示，仍可手动检查更新")))
@@ -218,7 +317,7 @@ final class SettingsViewController: NSViewController {
     }
 
     private func buildFooter() {
-        let name = NSTextField.label("Kumone", font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .footnote).pointSize),
+        let name = NSTextField.label(AppVersionInfo.name, font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .footnote).pointSize),
                                      color: .secondaryLabelColor)
         let version = NSTextField.label(AppVersionInfo.versionAndBuild,
                                         font: .monospacedDigitSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize,
@@ -260,8 +359,8 @@ private final class AmbientIntensityRow: FormRow {
         slider.controlSize = .small
         slider.target = self
         slider.action = #selector(changed)
-        slider.setAccessibilityLabel(String(localized: "背景色强度"))
-        let title = NSTextField.label(String(localized: "背景色强度"), font: FormMetrics.bodyFont)
+        slider.setAccessibilityLabel(String(localized: "主界面渐变强度"))
+        let title = NSTextField.label(String(localized: "主界面渐变强度"), font: FormMetrics.bodyFont)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let header = NSStackView(views: [title, spacer, value])
@@ -378,8 +477,7 @@ final class LyricsFontScaleRow: FormRow {
     }
 
     @objc private func changed() {
-        let stepped = (slider.doubleValue * 10).rounded() / 10
-        SettingsManager.shared.lyricsFontScale = stepped
+        SettingsManager.shared.setLyricsFontScaleFromSlider(slider.doubleValue)
     }
 
     @objc private func resetScale() {
@@ -394,6 +492,68 @@ final class LyricsFontScaleRow: FormRow {
     private func updatePreviewColors() {
         previewBox.layer?.backgroundColor = previewBox.resolvedCGColor(.primary(0.05))
         preview.textColor = .labelColor
+    }
+}
+
+@MainActor
+private final class SidebarCustomizationViewController: NSViewController {
+    private let form = FormScrollView()
+    var category = 0
+    private var switches: [(MacSidebarOption, FormSwitch)] = []
+    private var bag = CancellableBag()
+
+    override func loadView() {
+        title = String(localized: "自定义侧边栏")
+        view = form
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let settings = SettingsManager.shared
+        let discover = FormSection(String(localized: "发现"))
+        addOptions([.search, .explore, .fm], to: discover)
+        form.add(discover)
+
+        let mine = FormSection(String(localized: "我的"))
+        addOptions([.likedSongs, .downloaded, .daily, .recents, .collections, .podcasts, .cloud], to: mine)
+        form.add(mine)
+
+        let playlists = FormSection(String(localized: "歌单"))
+        addOptions([.createdPlaylists, .subscribedPlaylists], to: playlists)
+        playlists.add(FormCaptionRow(String(localized: "“推荐”固定显示为默认首页；取消勾选后侧边栏会立即隐藏对应项目")))
+        form.add(playlists)
+
+        let actions = FormSection()
+        let reset = NSButton(title: String(localized: "恢复默认显示"), target: self, action: #selector(resetAll))
+        reset.bezelStyle = .push
+        actions.add(FormControlRow(String(localized: "侧边栏项目"), accessory: reset))
+        form.add(actions)
+
+        settings.$hiddenSidebarItems
+            .sinkDistinctOnMain { [weak self] hidden in self?.syncSwitches(hiddenItems: hidden) }
+            .store(in: &bag)
+    }
+
+    private func addOptions(_ options: [MacSidebarOption], to section: FormSection) {
+        let settings = SettingsManager.shared
+        for option in options {
+            let toggle = FormSwitch(accessibilityLabel: option.displayName)
+            toggle.isOn = settings.isSidebarOptionVisible(option)
+            toggle.onChange = { SettingsManager.shared.setSidebarOption(option, visible: $0) }
+            switches.append((option, toggle))
+            section.add(FormControlRow(option.displayName, accessory: toggle))
+        }
+    }
+
+    private func syncSwitches(hiddenItems: Set<String>) {
+        for (option, toggle) in switches {
+            let visible = !hiddenItems.contains(option.rawValue)
+            if toggle.isOn != visible { toggle.isOn = visible }
+        }
+    }
+
+    @objc private func resetAll() {
+        SettingsManager.shared.hiddenSidebarItems = []
     }
 }
 #endif

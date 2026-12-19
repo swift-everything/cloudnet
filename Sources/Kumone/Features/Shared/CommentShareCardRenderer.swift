@@ -181,7 +181,7 @@ enum CommentShareCard {
                 NSAttributedString(string: $0.formatted(.dateTime.year().month().day()),
                                    attributes: Self.line(footerFont, Self.white(0.42)))
             }
-            brandText = NSAttributedString(string: "Kumone", attributes: Self.line(footerFont, Self.white(0.42)))
+            brandText = NSAttributedString(string: AppVersionInfo.name, attributes: Self.line(footerFont, Self.white(0.42)))
             footerHeight = ceil(Self.lineHeight(footerFont))
         }
 

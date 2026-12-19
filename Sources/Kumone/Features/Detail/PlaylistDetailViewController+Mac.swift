@@ -105,9 +105,9 @@ final class PlaylistDetailViewController: NSViewController, StackPageRevealing {
             switch kind {
             case .loaded(let subscribe, let heartbeat):
                 list.setHeader(makeHeader(subscribe: subscribe, heartbeat: heartbeat),
-                               insets: NSEdgeInsets(top: 16, left: 24, bottom: 20, right: 24))
+                               insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 24, bottom: 20, right: 24))
             case .loading:
-                list.setHeader(DetailHeaderSkeleton(), insets: NSEdgeInsets(top: 16, left: 24, bottom: 20, right: 24))
+                list.setHeader(DetailHeaderSkeleton(), insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 24, bottom: 20, right: 24))
                 header = nil
             case .error(let message):
                 list.setHeader(PageStateView.error(message) { [weak self] in self?.model.load() })

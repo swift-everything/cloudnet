@@ -9,13 +9,13 @@
 
 <div align="center">
 
-<img src="docs/icon.png" width="140" alt="Kumone" />
+<img src="docs/icon.png" width="140" alt="cloudnet" />
 
-# Kumone
+# cloudnet
 
-**雲の音 — A native music player for macOS and iOS**
+**A lightweight, native NetEase Cloud Music client for macOS**
 
-Built with AppKit & UIKit · No third-party server · Sparkle auto-updates
+Apple Music–inspired interface · Synced lyrics · Mini player · Local MCP
 
 [![Platform](https://img.shields.io/badge/platform-macOS%2015%2B-blue?logo=apple)](#building)
 [![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
@@ -34,9 +34,7 @@ Built with AppKit & UIKit · No third-party server · Sparkle auto-updates
 
 </div>
 
-## About the Name
-
-**Kumone** comes from the Japanese **雲の音** (*kumo no ne*, "the sound of clouds"), contracted into one word — **雲音** (くもね, *kumone*). The music drifting down to you from the cloud.
+cloudnet builds on [Kumone](https://github.com/missuo/kumone) and keeps your existing sign-in, library and playback history. The Mac app accepts both `cloudnet://` and legacy `kumone://` links. The iOS project retains the Kumone name.
 
 ## Features
 
@@ -55,30 +53,19 @@ Built with AppKit & UIKit · No third-party server · Sparkle auto-updates
 - 🔍 **Search** — aggregate / songs / artists / albums / playlists, trending keyword placeholder
 - ⌨️ **System integration** — media keys / Control Center (Now Playing), scrobbling, playback queue restored across launches
 - ☁️ **iCloud Sync** — hand off playback progress and queues between Mac and iPhone, sync preferences, and share sign-in sessions; works via iCloud Drive shared folders and natively supports sideloaded builds without central servers (see [documentation](docs/icloud-sync/icloud-sync.md))
-- 🌐 **Localization** — English and Simplified Chinese, following the system language; bilingual release notes in Sparkle updates
+- 🌐 **Localization** — English and Simplified Chinese, following the system language
 
 ## Installation
 
 Requires macOS 15+ (Universal: Apple Silicon and Intel).
 
-### Homebrew
+Follow the [build instructions](#building) to create `.build/app/cloudnet.app`. Quit Kumone before starting cloudnet because both versions share local data. See [MCP setup](docs/mcp.md) to connect an AI client.
 
-```bash
-brew install owo-network/brew/kumone --cask
-```
-
-### Manual download
-
-Download the latest `Kumone-x.y.z.zip` from
-[Releases](https://github.com/missuo/kumone/releases/latest), unzip, and drag
-it into Applications.
-
-The app is signed with a Developer ID certificate and notarized by Apple, with
-built-in Sparkle automatic updates (menu bar: Kumone → Check for Updates…).
+Local builds are ad hoc signed. Automatic updates are disabled unless the build provides the cloudnet Sparkle public key.
 
 ### iOS / iPadOS (sideload)
 
-Every release ships an **unsigned** `Kumone-iOS-x.y.z.ipa` (iOS 16+). Kumone
+Upstream Kumone releases include an **unsigned** `Kumone-iOS-x.y.z.ipa` (iOS 16+). Kumone
 is an unofficial client and will not be on the App Store or TestFlight, so
 install it with a sideloading tool that signs the IPA with your own Apple ID —
 [AltStore](https://altstore.io), [SideStore](https://sidestore.io),
@@ -169,8 +156,9 @@ device build, so it fails to sign until the App ID has the capability.
 Requires macOS 15+ and Xcode 26+.
 
 ```bash
-swift build                    # compile
-Scripts/build-app.sh           # package the .app (outputs .build/app/Kumone.app)
+export SWIFT_BUILD_FLAGS="--build-system native"
+swift build --build-system native # compile
+Scripts/build-app.sh           # package the .app (outputs .build/app/cloudnet.app)
 Scripts/compile_and_run.sh     # kill → repackage → relaunch
 ```
 
@@ -193,7 +181,7 @@ No third-party API server involved: weapi (double AES-CBC + RSA) and eapi
 
 ## Credits
 
-Kumone is written from scratch in Swift. No code was copied from the projects
+The upstream Kumone client was written from scratch in Swift. No code was copied from the projects
 below, but their design and implementation ideas were referenced extensively:
 
 - [YesPlayMusic](https://github.com/qier222/YesPlayMusic) (MIT, © qier222) — feature design, and a reference for their API design conventions

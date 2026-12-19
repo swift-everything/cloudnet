@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import CryptoKit
 
 /// MLX 0.30.6 discovers loaded frameworks, but cannot take an arbitrary kernel
 /// path. Keep the signed resource framework alive after extracting it outside
@@ -15,6 +16,53 @@ final class StemMetalResources: @unchecked Sendable {
     private let version: String?
     private let queue = DispatchQueue(label: "sb.moe.kumone.stem-resources", qos: .utility)
     private var loadedBundle: Bundle?
+    private let kernel = "Versions/A/Resources/default.metallib"
+    private static let kernelHash = "62c797721583d990428b197434b4d6c5126c1b8212bc6caf5cd74ca7e0ac1829"
+    private static let wheelHash = "0f8cb94634d07e06a372d6ad9a090f38a18bab1ff19a140aede60eacf707bb94"
+    private static let wheel = URL(string: "https://files.pythonhosted.org/packages/d0/cb/10a516995f7d0c154b0d7e633c54b51e96977a86a355105b6474cfcbe0d0/mlx_metal-0.30.6-py3-none-macosx_15_0_arm64.whl")!
+
+    private func digest(_ url: URL) throws -> String {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // Runs only on the serial installation queue. Never import or run Python.
+    private func restoreKernel(in framework: URL, previous: URL) throws {
+        let target = framework.appendingPathComponent(kernel)
+        guard !FileManager.default.fileExists(atPath: target.path) else { return }
+        let cached = previous.appendingPathComponent(kernel)
+        if (try? digest(cached)) == Self.kernelHash {
+            try FileManager.default.copyItem(at: cached, to: target)
+        } else {
+            let wheel = framework.deletingLastPathComponent().appendingPathComponent("metal.whl")
+            let ready = DispatchSemaphore(value: 0)
+            let request = URLRequest(url: Self.wheel, timeoutInterval: 45)
+            URLSession.shared.downloadTask(with: request) { file, response, error in
+                defer { ready.signal() }
+                if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let file {
+                    try? FileManager.default.moveItem(at: file, to: wheel)
+                }
+            }.resume()
+            ready.wait()
+            guard try digest(wheel) == Self.wheelHash else { throw ResourceError.invalidBundle }
+            let unpack = Process()
+            unpack.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            unpack.arguments = ["-qj", wheel.path, "mlx/lib/mlx.metallib", "-d", target.deletingLastPathComponent().path]
+            try unpack.run()
+            unpack.waitUntilExit()
+            guard unpack.terminationStatus == 0 else { throw ResourceError.extractionFailed(unpack.terminationStatus) }
+            try FileManager.default.moveItem(at: target.deletingLastPathComponent().appendingPathComponent("mlx.metallib"), to: target)
+        }
+        guard try digest(target) == Self.kernelHash else { throw ResourceError.invalidBundle }
+    }
+
+    private func signed(_ url: URL) -> Bool {
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = ["--verify", "--strict", url.path]
+        do { try verify.run(); verify.waitUntilExit(); return verify.terminationStatus == 0 }
+        catch { return false }
+    }
 
     init(archive: URL?, directory: URL, version: String?) {
         self.archive = archive
@@ -54,6 +102,10 @@ final class StemMetalResources: @unchecked Sendable {
                             throw ResourceError.extractionFailed(unpack.terminationStatus)
                         }
                         let framework = staged.appendingPathComponent("KumoneStemResources.framework")
+                        guard FileManager.default.fileExists(atPath: framework.appendingPathComponent("Resources/Info.plist").path) else {
+                            throw ResourceError.invalidBundle
+                        }
+                        try self.restoreKernel(in: framework, previous: destination)
                         guard self.isCurrentFramework(framework, version: version) else {
                             throw ResourceError.invalidBundle
                         }
@@ -92,6 +144,7 @@ final class StemMetalResources: @unchecked Sendable {
               let metadata = try? PropertyListDecoder().decode(Metadata.self, from: data) else { return false }
         return metadata.bundleIdentifier == "mlx-swift_Cmlx" && metadata.version == version
             && FileManager.default.fileExists(atPath: framework.appendingPathComponent("Resources/default.metallib").path)
+            && signed(framework)
     }
 
     private struct Metadata: Decodable {

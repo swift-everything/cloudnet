@@ -117,10 +117,24 @@ public final class StemModelDownloader: ObservableObject {
     @Published private(set) var states: [String: StemModelState] = [:]
 
     let directory: URL
-    /// Runs on the main actor after a model lands on disk verified. The
-    /// launcher points this at `StemSetup.install()` so a separator is wired
-    /// in the same session — without it, a freshly downloaded model would be
-    /// usable only after a relaunch.
+    /// Installed by the launcher to keep this module independent of MLX.
+    public var prepareMetal: (@Sendable () async throws -> Void)?
+    @Published private(set) var preparingMetal = false
+    func enableStems() {
+        guard !preparingMetal else { return }
+        preparingMetal = true
+        Task {
+            defer { preparingMetal = false }
+            do {
+                try await prepareMetal?()
+                if vocalsInstalled { SettingsManager.shared.automixStemsEnabled = true }
+            } catch {
+                ToastCenter.shared.show(String(localized: "分轨资源准备失败，请联网后重试"))
+            }
+        }
+    }
+
+    /// Wires up a verified model without requiring a relaunch.
     public var onInstalled: (@MainActor () -> Void)?
     /// The models this instance manages — the two real ones in the app; a
     /// single throwaway spec in tests, which is the only reason it is a

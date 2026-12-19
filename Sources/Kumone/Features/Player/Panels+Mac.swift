@@ -5,7 +5,7 @@
 //   contributor and a close button, then the shared `LyricsListView` (panel
 //   metrics) or the instrumental / loading / empty state.
 // - `QueuePanelViewController`: the queue — handoff sessions from other
-//   devices, 正在播放, 即将播放 (first 100) — as a diffable table. `.panel`
+//   devices, 正在播放, 即将播放 — a native editable table. `.panel`
 //   is the 340pt material panel with a close button; `.popover` is the same
 //   list for the now-playing page's queue button (#187).
 import AppKit
@@ -20,7 +20,7 @@ final class PanelEmptyStateView: FlippedView {
     private let subtitle: NSTextField?
 
     init(symbol: String, title: String, subtitle: String? = nil) {
-        self.title = NSTextField.label(title, font: .preferredFont(forTextStyle: .headline))
+        self.title = NSTextField.label(title, font: .systemFont(ofSize: 17, weight: .semibold))
         self.subtitle = subtitle.map {
             NSTextField.label($0, font: .preferredFont(forTextStyle: .subheadline), color: .secondaryLabelColor)
         }
@@ -94,13 +94,16 @@ private func panelDivider() -> NSBox {
 
 @MainActor
 final class LyricsPanelViewController: NSViewController {
-    private let glass = GlassBackgroundView(shape: .rounded(Theme.Radius.panel), strokeOpacity: 0.06,
-                                            interactive: true)
-    private let titleLabel = NSTextField.label(String(localized: "歌词"), font: .preferredFont(forTextStyle: .headline))
+    var onClose: () -> Void = { PlayerService.shared.activePanel = nil }
+    /// The mini player supplies one continuous window material behind all its pages.
+    var usesWindowMaterial = false
+    private var glass: GlassBackgroundView?
+    private let titleLabel = NSTextField.label(String(localized: "歌词"), font: .systemFont(ofSize: 17, weight: .semibold))
     private let contributorLabel = NSTextField.label(font: .systemFont(ofSize: 10.5), color: .tertiaryLabelColor)
     private let closeButton = PanelCloseButton()
     private let divider = panelDivider()
     private let list = LyricsListView(metrics: .panel)
+    private let lyricsOptions = LyricsOptionsButton(placement: .panel)
     private let instrumental = PanelEmptyStateView(symbol: "music.quarternote.3", title: String(localized: "纯音乐"),
                                                    subtitle: String(localized: "请欣赏"))
     private let empty = PanelEmptyStateView(symbol: "quote.bubble", title: String(localized: "暂无歌词"))
@@ -114,9 +117,13 @@ final class LyricsPanelViewController: NSViewController {
         let root = PanelRootView()
         root.onLayout = { [weak self] in self?.layoutPanel() }
         view = root
-        root.addSubview(glass)
-        let content = glass.contentView
-        for subview in [titleLabel, contributorLabel, closeButton, divider, list, instrumental, empty, loading]
+        if !usesWindowMaterial {
+            let glass = GlassBackgroundView(shape: .rounded(Theme.Radius.panel), strokeOpacity: 0.06, interactive: true)
+            root.addSubview(glass)
+            self.glass = glass
+        }
+        let content: NSView = glass?.contentView ?? root
+        for subview in [titleLabel, contributorLabel, lyricsOptions, closeButton, divider, list, instrumental, empty, loading]
             as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             content.addSubview(subview)
@@ -127,7 +134,7 @@ final class LyricsPanelViewController: NSViewController {
         loadingLabel.translatesAutoresizingMaskIntoConstraints = true
         loading.addSubview(spinner)
         loading.addSubview(loadingLabel)
-        closeButton.onPress = { PlayerService.shared.activePanel = nil }
+        closeButton.onPress = { [weak self] in self?.onClose() }
         root.setAccessibilityElement(true)
         root.setAccessibilityRole(.group)
         root.setAccessibilityLabel(String(localized: "歌词"))
@@ -155,6 +162,7 @@ final class LyricsPanelViewController: NSViewController {
         // as on the now-playing page, instead of spinning for ever.
         let isLoading = lyrics == nil && PlayerService.shared.hasCurrentTrack
         list.isHidden = !hasLines
+        lyricsOptions.isHidden = !hasLines
         instrumental.isHidden = !isInstrumental
         loading.isHidden = !isLoading
         empty.isHidden = hasLines || isInstrumental || isLoading
@@ -164,13 +172,17 @@ final class LyricsPanelViewController: NSViewController {
 
     private func layoutPanel() {
         let bounds = view.bounds
-        glass.frame = bounds
+        glass?.frame = bounds
         let titleSize = titleLabel.textSize
         let contributorHeight = contributorLabel.isHidden ? 0 : contributorLabel.textSize.height
         let textHeight = ceil(titleSize.height) + (contributorLabel.isHidden ? 0 : 2 + contributorHeight)
         let headerHeight = max(textHeight, 22) + 28
         let textTop = ((headerHeight - textHeight) / 2).rounded()
-        titleLabel.frame = NSRect(x: 16, y: textTop, width: bounds.width - 16 - 16 - 22 - 8, height: ceil(titleSize.height))
+        let available = bounds.width - 16 - 22 - 8
+        let side = lyricsOptions.diameter
+        lyricsOptions.frame = NSRect(x: available - side, y: ((headerHeight - side) / 2).rounded(), width: side, height: side)
+        let textEnd = lyricsOptions.isHidden ? available : lyricsOptions.frame.minX - 4
+        titleLabel.frame = NSRect(x: 16, y: textTop, width: max(0, textEnd - 16), height: ceil(titleSize.height))
         contributorLabel.frame = NSRect(x: 16, y: titleLabel.frame.maxY + 2, width: titleLabel.frame.width,
                                         height: contributorHeight)
         closeButton.frame = NSRect(x: bounds.width - 16 - 22, y: ((headerHeight - 22) / 2).rounded(), width: 22, height: 22)
@@ -206,9 +218,24 @@ private final class PanelRootView: FlippedView {
 
 // MARK: - Queue
 
+enum QueueEditing {
+    static func unique(_ list: [Track], current: Int?) -> [Int] {
+        var seen = Set([current].compactMap { $0 })
+        return list.indices.filter { seen.insert(list[$0].id).inserted }
+    }
+
+    static func move(count: Int, offsets: IndexSet, to row: Int) -> [Int] {
+        let all = Array(0..<count)
+        guard (0...count).contains(row), offsets.allSatisfy(all.indices.contains) else { return all }
+        var rest = all.filter { !offsets.contains($0) }
+        rest.insert(contentsOf: offsets, at: row - offsets.count(in: 0..<row))
+        return rest
+    }
+}
+
 @MainActor
-final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
-    enum Style { case panel, popover }
+final class QueuePanelViewController: NSViewController, NSTableViewDelegate, NSTableViewDataSource {
+    enum Style { case panel, popover, embedded, miniPlayer }
 
     fileprivate enum Item: Hashable {
         case handoff(UUID)
@@ -220,13 +247,18 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
 
     private let style: Style
     private let background: NSView
-    private let titleLabel = NSTextField.label(String(localized: "播放队列"), font: .preferredFont(forTextStyle: .headline))
+    private let titleLabel = NSTextField.label(String(localized: "播放队列"), font: .systemFont(ofSize: 17, weight: .semibold))
     private let countLabel = NSTextField.label(font: .systemFont(ofSize: 11), color: .tertiaryLabelColor)
     private let closeButton = PanelCloseButton()
     private let divider = panelDivider()
     private let scrollView = NSScrollView()
     private let table = NSTableView()
-    private var dataSource: NSTableViewDiffableDataSource<Int, Item>!
+    private let search = CapsuleSearchField(style: .queue)
+    private let actions = IconButton(symbol: "ellipsis.circle", size: 16, help: String(localized: "队列操作"))
+    private let removeSelected = IconButton(symbol: "trash", size: 14, help: String(localized: "移除所选"))
+    private static let dragType = NSPasteboard.PasteboardType("sb.moe.kumone.queue-rows")
+    private var dragSnapshot: [Track] = []
+    private var remaining: Double = 0
     private var items: [Item] = []
     private var current: Track?
     private var upcoming: [Track] = []
@@ -246,7 +278,7 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
             material.layer?.cornerCurve = .continuous
             material.layer?.masksToBounds = true
             background = material
-        case .popover:
+        case .popover, .embedded, .miniPlayer:
             background = NSView()
         }
         super.init(nibName: nil, bundle: nil)
@@ -265,7 +297,8 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
             subview.translatesAutoresizingMaskIntoConstraints = true
             root.addSubview(subview)
         }
-        closeButton.isHidden = style == .popover
+        closeButton.isHidden = style != .panel
+        if style == .miniPlayer { countLabel.textColor = .secondaryLabelColor }
         closeButton.onPress = { PlayerService.shared.activePanel = nil }
         if style == .panel {
             // `.strokeBorder(.primary.opacity(0.06))` over the material.
@@ -278,7 +311,22 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
         table.addTableColumn(column)
         table.headerView = nil
         table.backgroundColor = .clear
-        table.selectionHighlightStyle = .none
+        search.onTextChange = { [weak self] _ in self?.reload() }
+        for control in [search, actions, removeSelected] as [NSView] {
+            root.addSubview(control)
+            control.translatesAutoresizingMaskIntoConstraints = true
+        }
+        actions.onPress = { [weak self] in self?.showActions() }
+        removeSelected.onPress = { [weak self] in self?.deleteSelection() }
+        removeSelected.isEnabled = false
+        table.dataSource = self
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.selectionHighlightStyle = .regular
+        table.target = self
+        table.doubleAction = #selector(playSelected)
+        table.registerForDraggedTypes([Self.dragType])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.style = .plain
         table.usesAutomaticRowHeights = false
@@ -291,21 +339,119 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
 
-        dataSource = NSTableViewDiffableDataSource(tableView: table) { [weak self] table, _, row, item in
-            self?.makeCell(item, table: table) ?? NSView()
-        }
-        dataSource.rowViewProvider = { table, _, _ in
-            let row = table.makeView(withIdentifier: QueueRowContainer.identifier, owner: nil) as? QueueRowContainer
-                ?? QueueRowContainer()
-            row.identifier = QueueRowContainer.identifier
-            return row
-        }
     }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard items.indices.contains(row) else { return nil }
+        return makeCell(items[row], table: tableView)
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let result = table.makeView(withIdentifier: QueueRowContainer.identifier, owner: nil) as? QueueRowContainer
+            ?? QueueRowContainer()
+        result.identifier = QueueRowContainer.identifier
+        return result
+    }
+
+    private func offset(_ row: Int) -> Int? {
+        guard items.indices.contains(row), case let .upcoming(index, _) = items[row] else { return nil }
+        return index
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        removeSelected.isEnabled = !table.selectedRowIndexes.isEmpty
+    }
+
+    @objc private func playSelected() {
+        guard let i = offset(table.clickedRow), upcoming.indices.contains(i) else { return }
+        PlayerService.shared.jumpToUpcoming(at: i, matching: upcoming[i].id)
+    }
+
+    override func deleteBackward(_ sender: Any?) { deleteSelection() }
+    private func deleteSelection() {
+        let selected = Set(table.selectedRowIndexes.compactMap(offset))
+        guard !selected.isEmpty else { return }
+        PlayerService.shared.editUpcoming(upcoming.indices.filter { !selected.contains($0) }, expected: upcoming)
+    }
+
+    private func showActions() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ selector: Selector, enabled: Bool = true) {
+            let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+        }
+        add(String(localized: "定位正在播放"), #selector(locate))
+        add(String(localized: "移除重复歌曲"), #selector(deduplicate), enabled: !upcoming.isEmpty)
+        add(String(localized: "撤销队列编辑"), #selector(undoEdit), enabled: PlayerService.shared.canUndoQueueEdit)
+        menu.addItem(.separator())
+        add(String(localized: "保存为歌单…"), #selector(save), enabled: current != nil)
+        menu.popUp(positioning: nil, at: CGPoint(x: 0, y: actions.bounds.height), in: actions)
+    }
+
+    @objc private func locate() {
+        search.stringValue = ""
+        reload()
+        if let current, let row = items.firstIndex(of: .current(current.id)) { table.scrollRowToVisible(row) }
+    }
+
+    @objc private func deduplicate() {
+        let order = QueueEditing.unique(upcoming, current: current?.id)
+        PlayerService.shared.editUpcoming(order, expected: upcoming)
+    }
+
+    @objc private func undoEdit() { PlayerService.shared.undoQueueEdit() }
+
+    @objc private func save() {
+        guard let current, let host = view.window?.contentViewController else { return }
+        AddToPlaylistController.present(tracks: [current] + upcoming, from: host)
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard search.stringValue.isEmpty, let index = offset(row) else { return nil }
+        dragSnapshot = upcoming
+        let item = NSPasteboardItem()
+        item.setString(String(index), forType: Self.dragType)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        guard info.draggingSource as? NSTableView === table, search.stringValue.isEmpty,
+              offset(row) != nil || row == items.count else { return [] }
+        table.setDropRow(row, dropOperation: .above)
+        return .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        guard info.draggingSource as? NSTableView === table, search.stringValue.isEmpty,
+              dragSnapshot == upcoming, let writers = info.draggingPasteboard.pasteboardItems else { return false }
+        let selected = IndexSet(writers.compactMap { $0.string(forType: Self.dragType).flatMap(Int.init) })
+        let order = QueueEditing.move(count: upcoming.count, offsets: selected, to: offset(row) ?? upcoming.count)
+        PlayerService.shared.editUpcoming(order, expected: upcoming)
+        return true
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                   operation: NSDragOperation) { dragSnapshot = [] }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         let player = PlayerService.shared
-        coalescedChanges(of: player, SyncService.shared, AccountStore.shared) { [weak self] in self?.reload() }
+        coalescedChanges(of: SyncService.shared, AccountStore.shared) { [weak self] in self?.reload() }
+            .store(in: &bag)
+        Publishers.MergeMany([
+            player.$queue.map { _ in () }.eraseToAnyPublisher(), player.$playNextList.map { _ in () }.eraseToAnyPublisher(),
+            player.$shuffledQueue.map { _ in () }.eraseToAnyPublisher(), player.$autoMixQueue.map { _ in () }.eraseToAnyPublisher(),
+            player.$currentTrack.map { _ in () }.eraseToAnyPublisher(), player.$currentIndex.map { _ in () }.eraseToAnyPublisher(),
+            player.$queueOrder.map { _ in () }.eraseToAnyPublisher(),
+            player.$duration.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]).debounce(for: .milliseconds(15), scheduler: RunLoop.main).sinkOnMain { [weak self] _ in self?.reload() }
+            .store(in: &bag)
+        player.clock.$progress.map { Int($0 / 60) }.removeDuplicates().sinkOnMain { [weak self] _ in self?.updateCount() }
             .store(in: &bag)
         player.$isPlaying
             .sinkDistinctOnMain { [weak self] playing in self?.applyPlaying(playing) }
@@ -323,38 +469,49 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
             sessionList = sync.sessions.filter { $0.payload?.accountID == account && $0.payload != nil }
         }
         sessions = Dictionary(sessionList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let trackChanged = current?.id != player.currentTrack?.id
         current = player.currentTrack
-        upcoming = Array(player.upcomingTracks.prefix(100))
+        upcoming = player.upcomingTracks
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = upcoming.indices.filter {
+            query.isEmpty || upcoming[$0].name.localizedStandardContains(query)
+                || upcoming[$0].artistNames.localizedStandardContains(query) || upcoming[$0].album.name.localizedStandardContains(query)
+        }
         var next: [Item] = sessionList.map { .handoff($0.id) }
         if let current {
             next.append(.section(String(localized: "正在播放"), first: true))
             next.append(.current(current.id))
-            if !upcoming.isEmpty {
+            if !visible.isEmpty {
                 next.append(.section(String(localized: "即将播放"), first: false))
-                next += upcoming.enumerated().map { .upcoming($0.offset, $0.element.id) }
+                next += visible.map { .upcoming($0, upcoming[$0].id) }
+            } else if !query.isEmpty {
+                next.append(.section(String(localized: "没有找到相关结果"), first: false))
             }
         } else {
             next.append(.empty)
         }
-        // `upcomingTracks` itself is not capped at 100: count it all.
-        let total = player.upcomingTracks.count + (player.hasCurrentTrack ? 1 : 0)
-        countLabel.stringValue = String(localized: "\(total) 首")
-        view.needsLayout = true
-        guard next != items else {
-            refreshVisibleCells()
-            return
-        }
+        remaining = upcoming.reduce(0) { $0 + $1.duration }
+        updateCount()
+        guard next != items else { refreshVisibleCells(); return }
+        table.deselectAll(nil)
         items = next
-        var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(next)
-        dataSource.apply(snapshot, animatingDifferences: false)
+        table.reloadData()
+        if trackChanged || !query.isEmpty, let current, let row = items.firstIndex(of: .current(current.id)) {
+            table.scrollRowToVisible(row)
+        }
+    }
+
+    private func updateCount() {
+        let player = PlayerService.shared
+        let minutes = Int(ceil((remaining + max(0, player.duration - player.progress)) / 60))
+        countLabel.stringValue = String(localized: "\(upcoming.count) 首待播 · \(minutes) 分钟")
+        view.needsLayout = true
     }
 
     /// Same rows, fresher state (resuming spinner, track metadata).
     private func refreshVisibleCells() {
         table.enumerateAvailableRowViews { rowView, row in
-            guard let item = dataSource.itemIdentifier(forRow: row) else { return }
+            guard let item = items[safe: row] else { return }
             if case .handoff(let id) = item, let cell = rowView.view(atColumn: 0) as? HandoffCellView,
                let record = sessions[id] {
                 cell.configure(record)
@@ -396,21 +553,25 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
     }
 
     private func trackCell(_ table: NSTableView) -> QueueTrackCellView {
-        table.makeView(withIdentifier: QueueTrackCellView.identifier, owner: nil) as? QueueTrackCellView
+        let cell = table.makeView(withIdentifier: QueueTrackCellView.identifier, owner: nil) as? QueueTrackCellView
             ?? QueueTrackCellView()
+        if style == .miniPlayer { cell.durationLabel.textColor = .secondaryLabelColor }
+        return cell
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch dataSource.itemIdentifier(forRow: row) {
+        switch items[safe: row] {
         case .handoff: return 42 + 6
         case .section(_, let first): return (first ? 0 : 10) + 21 + 2
         case .current, .upcoming: return 46 + 2
-        case .empty: return max(240, scrollView.bounds.height - 30)
+        case .empty:
+            if style == .miniPlayer { return max(112, scrollView.bounds.height - 1) }
+            return max(240, scrollView.bounds.height - 30)
         case nil: return 1
         }
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { offset(row) != nil }
 
     // MARK: Layout
 
@@ -419,25 +580,40 @@ final class QueuePanelViewController: NSViewController, NSTableViewDelegate {
         background.frame = bounds
         if style == .panel { view.layer?.borderColor = view.resolvedCGColor(.primary(0.06)) }
         let titleSize = titleLabel.textSize
-        let headerHeight = max(ceil(titleSize.height), 22) + 28
-        titleLabel.frame = NSRect(x: 16, y: ((headerHeight - titleSize.height) / 2).rounded(),
+        let top: CGFloat = 44
+        search.frame = NSRect(x: 16, y: top, width: max(40, bounds.width - 94), height: search.intrinsicContentSize.height)
+        let headerHeight = search.frame.maxY + 12
+        let buttonTop = search.frame.midY - 13
+        removeSelected.frame = NSRect(x: bounds.width - 70, y: buttonTop, width: 26, height: 26)
+        actions.frame = NSRect(x: bounds.width - 40, y: buttonTop, width: 26, height: 26)
+        titleLabel.frame = NSRect(x: 16, y: ((top - titleSize.height) / 2).rounded(),
                                   width: ceil(titleSize.width), height: ceil(titleSize.height))
         let countSize = countLabel.textSize
         countLabel.frame = NSRect(x: titleLabel.frame.maxX + 8,
                                   y: titleLabel.frame.minY + titleSize.height - countSize.height - 1,
-                                  width: ceil(countSize.width), height: ceil(countSize.height))
-        closeButton.frame = NSRect(x: bounds.width - 16 - 22, y: ((headerHeight - 22) / 2).rounded(), width: 22, height: 22)
+                                  width: max(0, bounds.width - titleLabel.frame.maxX - 48), height: ceil(countSize.height))
+        closeButton.frame = NSRect(x: bounds.width - 16 - 22, y: ((top - 22) / 2).rounded(), width: 22, height: 22)
         divider.frame = NSRect(x: 0, y: headerHeight, width: bounds.width, height: 1)
+        let previousHeight = scrollView.bounds.height
         scrollView.frame = NSRect(x: 0, y: headerHeight + 1, width: bounds.width,
                                   height: max(0, bounds.height - headerHeight - 1))
         table.tableColumns.first?.width = scrollView.contentSize.width
+        if style == .miniPlayer, previousHeight != scrollView.bounds.height, let row = items.firstIndex(of: .empty) {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+            }
+        }
     }
 }
 
 /// Plain row container: no selection or hover drawing of its own.
 private final class QueueRowContainer: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("queueRow")
-    override func drawSelection(in dirtyRect: NSRect) {}
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 8, yRadius: 8).fill()
+    }
     override func drawBackground(in dirtyRect: NSRect) {}
 }
 
@@ -507,7 +683,7 @@ private final class QueueTrackCellView: NSTableCellView, HoverSyncing {
     private let cover = ArtworkImageView(cornerRadius: 6)
     private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 12.5, weight: .medium))
     private let artistLabel = NSTextField.label(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
-    private let durationLabel = NSTextField.label(font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+    let durationLabel = NSTextField.label(font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
                                                   color: .quaternaryLabelColor)
     private let removeButton = PressableControl()
     private let removeIcon = NSImageView()
@@ -651,6 +827,14 @@ private final class QueueTrackCellView: NSTableCellView, HoverSyncing {
         removeIcon.frame = removeButton.bounds
         bars.frame = NSRect(x: trailing.midX - SpectrumBarsView.width / 2, y: trailing.midY - SpectrumBarsView.maxHeight / 2,
                             width: SpectrumBarsView.width, height: SpectrumBarsView.maxHeight)
+    }
+
+    // Return the table as the hit target for the row body. Native multi-selection
+    // and drag tracking then work without stealing clicks on either accessory.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let target = super.hitTest(point)
+        if target === body || target?.isDescendant(of: body) == true { return nil }
+        return target
     }
 
     private func jump() {

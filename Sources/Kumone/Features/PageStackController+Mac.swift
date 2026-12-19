@@ -31,6 +31,7 @@ final class PageStackController: NSViewController {
     private var titleObservation: NSKeyValueObservation?
     private var isSwiping = false
 
+    var rootController: NSViewController? { entries.first?.controller }
     var canGoBack: Bool { entries.count > 1 }
     var topController: NSViewController? { entries.last?.controller }
 
@@ -56,10 +57,11 @@ final class PageStackController: NSViewController {
     // MARK: Stack operations
 
     func setRoot(_ controller: NSViewController) {
-        for entry in entries {
-            entry.controller.view.isHidden = false
-            entry.controller.view.removeFromSuperview()
-            entry.controller.removeFromParent()
+        // A pop removes its entry immediately, but its view is still a child
+        // until the slide finishes. A sidebar switch must clear it too.
+        for child in children {
+            child.view.removeFromSuperview()
+            child.removeFromParent()
         }
         entries = [Entry(destination: nil, controller: controller)]
         show(controller)
@@ -79,7 +81,7 @@ final class PageStackController: NSViewController {
         // Only the page right under the top stays in the hierarchy.
         if entries.count >= 3 {
             let deeper = entries[entries.count - 3].controller.view
-            if deeper.superview === view, deeper.isHidden { deeper.removeFromSuperview() }
+            if deeper.superview === view { deeper.removeFromSuperview() }
         }
         animateTransition(incoming: controller.view, outgoing: previous.view, forward: true) { [weak self] in
             guard let self, self.topController !== previous else { return }
@@ -95,11 +97,12 @@ final class PageStackController: NSViewController {
         observeTopTitle()
         onTopChange?()
         let finish = { [weak self] in
+            guard let self, leaving.parent === self, self.topController !== leaving else { return }
             leaving.view.removeFromSuperview()
             leaving.removeFromParent()
             // Bring the next page down back under the top, hidden, once
             // nothing is moving.
-            DispatchQueue.main.async { self?.parkCoveredPage() }
+            DispatchQueue.main.async { [weak self] in self?.parkCoveredPage() }
         }
         if animated {
             animateTransition(incoming: revealed.view, outgoing: leaving.view, forward: false, completion: finish)
@@ -150,56 +153,74 @@ final class PageStackController: NSViewController {
         }
         let width = view.bounds.width
         let duration = 0.3
-        let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.3, 1)
         PageTransition.begin()
         #if DEBUG
         FramePacingProbe.shared.measure(forward ? "push" : "pop", in: view, duration: duration - 0.02)
         #endif
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock {
             completion()
             PageTransition.end()
         }
-        // Forward: the new page enters from the trailing edge over the old,
-        // which drifts back. Back: the mirror image. Pages have no
-        // background of their own, so the fades take turns rather than
-        // cross: the page going away is gone before the other one shows,
-        // and the two never sit half-visible over each other (#255).
-        let movingLayer = forward ? inLayer : outLayer
-        let slide = CABasicAnimation(keyPath: "transform.translation.x")
-        slide.fromValue = forward ? width * 0.35 : 0
-        slide.toValue = forward ? 0 : width * 0.35
-        slide.duration = duration
-        slide.timingFunction = timing
-        slide.fillMode = .both
-        movingLayer.add(slide, forKey: "pageTransition")
+        Self.addPageAnimations(incoming: inLayer, outgoing: outLayer, forward: forward,
+                               width: width, duration: duration)
+        CATransaction.commit()
+    }
 
-        let settledLayer = forward ? outLayer : inLayer
-        let drift = CABasicAnimation(keyPath: "transform.translation.x")
-        drift.fromValue = forward ? 0 : -width * 0.08
-        drift.toValue = forward ? -width * 0.08 : 0
-        drift.duration = duration
-        drift.timingFunction = timing
-        drift.fillMode = .both
-        settledLayer.add(drift, forKey: "pageTransition")
+    static func addPageAnimations(incoming inLayer: CALayer, outgoing outLayer: CALayer,
+                                  forward: Bool, width: CGFloat, duration: CFTimeInterval) {
+        // Continue an interrupted slide from what is actually on screen.
+        // If it hasn't rendered yet, the page entering is still invisible.
+        func start(_ layer: CALayer, entering: Bool) -> (opacity: Float, x: CGFloat) {
+            let edge = forward ? width * 0.35 : -width * 0.08
+            guard layer.animation(forKey: "pageFade") != nil else {
+                return entering ? (0, edge) : (1, 0)
+            }
+            guard let current = layer.presentation() else {
+                return entering ? (1, 0) : (0, 0)
+            }
+            return (current.opacity, current.transform.m41)
+        }
+        let startIn = start(inLayer, entering: true)
+        let startOut = start(outLayer, entering: false)
 
+        // The fade can be removed before completion hides or detaches the old
+        // view. Keep the model layers at their final opacity throughout.
+        outLayer.opacity = 0
+        inLayer.opacity = 1
+
+        let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.3, 1)
+        func slide(_ layer: CALayer, from: CGFloat, to: CGFloat) {
+            let animation = CABasicAnimation(keyPath: "transform.translation.x")
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = duration
+            animation.timingFunction = timing
+            animation.fillMode = .both
+            layer.add(animation, forKey: "pageTransition")
+        }
+        slide(inLayer, from: startIn.x, to: 0)
+        slide(outLayer, from: startOut.x, to: forward ? -width * 0.08 : width * 0.35)
+
+        // The pages are transparent, so stagger the fades to keep their
+        // content from showing through each other (#255).
         // Linear in time: out over the first 35%, in from 30% to 80%.
         let fadeOut = CAKeyframeAnimation(keyPath: "opacity")
-        fadeOut.values = [1, 0, 0]
+        fadeOut.values = [startOut.opacity, 0, 0]
         fadeOut.keyTimes = [0, 0.35, 1]
         fadeOut.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .linear)]
         fadeOut.duration = duration
         fadeOut.fillMode = .both
         outLayer.add(fadeOut, forKey: "pageFade")
         let fadeIn = CAKeyframeAnimation(keyPath: "opacity")
-        fadeIn.values = [0, 0, 1, 1]
+        fadeIn.values = [startIn.opacity, startIn.opacity, 1, 1]
         fadeIn.keyTimes = [0, 0.3, 0.8, 1]
         fadeIn.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut),
                                   CAMediaTimingFunction(name: .linear)]
         fadeIn.duration = duration
         fadeIn.fillMode = .both
         inLayer.add(fadeIn, forKey: "pageFade")
-        CATransaction.commit()
     }
 
     // MARK: Titles
@@ -254,7 +275,7 @@ final class PageStackController: NSViewController {
     /// Two-finger swipe right pops, following the fingers. Horizontal
     /// scrollers that can still scroll back keep the gesture.
     private func trackSwipe(_ event: NSEvent) -> Bool {
-        guard event.phase == .began, !isSwiping, canGoBack,
+        guard event.phase == .began, !isSwiping, PageTransition.isIdle, canGoBack, !PlayerService.shared.showNowPlaying,
               NSEvent.isSwipeTrackingFromScrollEventsEnabled,
               abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
               event.scrollingDeltaX > 0, isInsidePages(event) else { return false }
@@ -272,6 +293,7 @@ final class PageStackController: NSViewController {
                               dampenAmountThresholdMin: 0, max: 1) { [weak self] amount, phase, isComplete, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                guard self.topController === top else { self.isSwiping = false; return }
                 if !revealed {
                     revealed = true
                     self.show(below, below: top.view)
@@ -279,12 +301,17 @@ final class PageStackController: NSViewController {
                 let progress = max(0, min(1, amount))
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                top.view.layer?.transform = CATransform3DMakeTranslation(progress * width, 0, 0)
-                below.view.layer?.transform = CATransform3DMakeTranslation(-(1 - progress) * width * 0.08, 0, 0)
-                below.view.layer?.opacity = Float(0.4 + 0.6 * progress)
+                let distance = MacMotion.reduceMotion ? 0 : width
+                top.view.layer?.opacity = Float(1 - progress)
+                let shift = CATransform3DMakeTranslation(progress * distance * 0.24, 0, 0)
+                let scale = MacMotion.reduceMotion ? 1 : 1 - 0.035 * progress
+                top.view.layer?.transform = CATransform3DScale(shift, scale, scale, 1)
+                below.view.layer?.transform = CATransform3DMakeTranslation(-(1 - progress) * distance * 0.08, 0, 0)
+                below.view.layer?.opacity = Float(progress)
                 CATransaction.commit()
                 guard isComplete else { return }
                 self.isSwiping = false
+                top.view.layer?.opacity = 1
                 if phase == .ended, self.topController === top {
                     self.pop(animated: false)
                 } else {
@@ -351,108 +378,61 @@ enum PageTransition {
 /// The stack's container (named so debug hooks can find the top page).
 final class PageStackView: FlippedView {}
 
-/// The toolbar band over the page column: the back chevron (when the stack
-/// can go back) and the page title, at the page's leading edge or after the
-/// sidebar toggle when the page runs under it. The page scrolls only up to
-/// the band; the band shows the window background (and ambient tint) above.
+/// The toolbar band over the page column: holds only the floating Liquid Glass
+/// back chevron when the navigation stack can go back.
 @MainActor
 final class PageTitleBand: FlippedView {
     var onBack: (() -> Void)?
     var canGoBack = false { didSet { if canGoBack != oldValue { backButton.isHidden = !canGoBack; needsLayout = true } } }
-    var leadingInset: CGFloat = SidebarMetrics.titleInset { didSet { if leadingInset != oldValue { needsLayout = true } } }
+    var leadingInset: CGFloat = SidebarMetrics.navigationInset { didSet { if leadingInset != oldValue { needsLayout = true } } }
+    var topBandHeight: CGFloat = 40 { didSet { if topBandHeight != oldValue { needsLayout = true } } }
 
     private let backButton = BandBackButton()
-    private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 15, weight: .bold))
-    private var titleObservation: NSKeyValueObservation?
-    private var keyObservers = CancellableBag()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
         backButton.isHidden = true
         backButton.onPress = { [weak self] in self?.onBack?() }
         addSubview(backButton)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = true
-        titleLabel.setAccessibilityElement(false)
-        addSubview(titleLabel)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Clicks in the band fall through to the toolbar on Sequoia; only the
-    /// back button takes them.
+    /// Clicks in the band fall through to the toolbar / page content except on the back button.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === self || hit === titleLabel ? nil : hit
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        windowDidChange()
-    }
-
-    func windowDidChange() {
-        guard let window else { return }
-        if titleObservation == nil {
-            titleObservation = window.observe(\.title, options: [.initial, .new]) { [weak self] window, _ in
-                let title = window.title
-                MainActor.assumeIsolated { self?.setTitle(title) }
-            }
-        }
-        titleLabel.textColor = window.isKeyWindow || window.isMainWindow ? .labelColor : .tertiaryLabelColor
-    }
-
-    private func setTitle(_ title: String) {
-        // The window's own title is "Kumone" until a page names it.
-        let text = title == "Kumone" ? "" : title
-        guard titleLabel.stringValue != text else { return }
-        titleLabel.stringValue = text
-        titleLabel.invalidateIntrinsicContentSize()
-        layoutTitle()
+        return hit === self ? nil : hit
     }
 
     override func layout() {
         super.layout()
-        layoutTitle()
-    }
-
-    private func layoutTitle() {
-        var x = leadingInset
         if canGoBack {
-            backButton.frame = NSRect(x: x, y: (bounds.height - 28) / 2, width: 24, height: 28)
-            x += 24 + 12
+            backButton.frame = NSRect(x: leadingInset, y: ((topBandHeight - 28) / 2).rounded(), width: 28, height: 28)
         }
-        let font = titleLabel.font ?? .systemFont(ofSize: 15, weight: .bold)
-        let textWidth = ceil((titleLabel.stringValue as NSString).size(withAttributes: [.font: font]).width) + 4
-        let height = ceil(font.ascender - font.descender + font.leading) + 1
-        // Clear of the search field at the trailing end.
-        let maxWidth = max(0, bounds.width - x - 240)
-        titleLabel.frame = NSRect(x: x - 2, y: ((bounds.height - height) / 2).rounded(),
-                                  width: min(textWidth, maxWidth), height: height)
     }
 }
 
-/// The band's back chevron. macOS 26's window toolbar claims every click in
-/// its band, so a button the page draws there sees the pointer hover but
-/// never a click (Sequoia lets the click through). This one catches the
-/// clicks over its own frame before the toolbar does — only when nothing
-/// else (a sheet, the now-playing page) lies over it; hover, VoiceOver and
-/// ⌘[ stay ordinary.
+/// Back chevron in the navigation band.
 private final class BandBackButton: PressableControl {
+    private let glass = GlassBackgroundView(shape: .capsule, interactive: true)
     private let icon = NSImageView()
     private var monitor: Any?
     private var isTracking = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        pressScale = 1
-        pressedOpacity = 0.8
-        icon.image = NSImage.symbol("chevron.backward", pointSize: 14, weight: .regular)
+        wantsLayer = true
+        setDropShadow(opacity: 0.08, radius: 8, y: 2)
+        pressScale = 0.96
+        pressedOpacity = 0.85
+        addSubview(glass)
+        icon.image = NSImage.symbol("chevron.backward", pointSize: 13, weight: .semibold)
         icon.contentTintColor = .labelColor
         icon.imageScaling = .scaleNone
-        addSubview(icon)
-        layer?.cornerRadius = Theme.Radius.standard
-        layer?.cornerCurve = .continuous
+        glass.contentView.addSubview(icon)
         toolTip = String(localized: "返回")
         setAccessibilityLabel(String(localized: "返回"))
     }
@@ -462,7 +442,10 @@ private final class BandBackButton: PressableControl {
 
     override func layout() {
         super.layout()
+        glass.frame = bounds
         icon.frame = bounds
+        let r = bounds.height / 2
+        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
     }
 
     override func hoverDidChange() { updateFill(animated: true) }
@@ -476,7 +459,9 @@ private final class BandBackButton: PressableControl {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
         CATransaction.setAnimationDuration(MacMotion.quick.duration)
-        layer?.backgroundColor = resolvedCGColor(isHovering || isTracking ? .primary(0.06) : .clear)
+        glass.contentView.wantsLayer = true
+        glass.contentView.layer?.cornerRadius = bounds.height / 2
+        glass.contentView.layer?.backgroundColor = resolvedCGColor(isHovering || isTracking ? .primary(0.06) : .clear)
         CATransaction.commit()
     }
 

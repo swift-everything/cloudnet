@@ -1,5 +1,5 @@
 #if os(macOS)
-// `FeatureCardView` — the home page's big 230×132 cards (the SwiftUI
+// `FeatureCardView` — the home page's flexible personal cards (the SwiftUI
 // `FeatureCard`): a cover darkened toward the bottom (每日推荐, with today's
 // date inside its calendar glyph) or a diagonal gradient with a soft
 // top-leading glow (私人漫游, 心动模式); a white symbol at the top, title and
@@ -17,8 +17,8 @@ final class FeatureCardView: PressableControl {
     private let content = FlippedView()
     private let icon = NSImageView()
     private let dateLabel = NSTextField.label(font: .systemFont(ofSize: 10, weight: .bold), color: .white)
-    private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 15, weight: .bold), color: .white)
-    private let subtitleLabel = NSTextField.label(font: .systemFont(ofSize: 11),
+    private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 18, weight: .bold), color: .white)
+    private let subtitleLabel = NSTextField.label(font: .systemFont(ofSize: 12),
                                                   color: NSColor.white.withAlphaComponent(0.75))
     private let border = CALayer()
     private(set) var model: FeatureCardModel?
@@ -73,8 +73,6 @@ final class FeatureCardView: PressableControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var intrinsicContentSize: NSSize { FeatureCardModel.size }
-
     func configure(with model: FeatureCardModel) {
         self.model = model
         let hasCover = model.coverURL != nil
@@ -113,8 +111,8 @@ final class FeatureCardView: PressableControl {
         let iconSize = icon.image?.size ?? .zero
         icon.frame = NSRect(x: padding, y: padding, width: ceil(iconSize.width), height: ceil(iconSize.height))
         dateLabel.frame = NSRect(x: icon.frame.minX, y: icon.frame.midY - 7 + 3, width: icon.frame.width, height: 14)
-        let subtitleHeight: CGFloat = 14
-        let titleHeight: CGFloat = 19
+        let subtitleHeight: CGFloat = 16
+        let titleHeight: CGFloat = 23
         subtitleLabel.frame = NSRect(x: padding - 2, y: bounds.height - padding - subtitleHeight,
                                      width: bounds.width - 2 * padding + 4, height: subtitleHeight)
         titleLabel.frame = NSRect(x: padding - 2, y: subtitleLabel.frame.minY - 3 - titleHeight,

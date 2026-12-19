@@ -1,4 +1,7 @@
 import KumoneCore
+#if os(macOS)
+import StemKit
+#endif
 
 #if os(macOS)
 // Before anything can play: hand the core a vocal separator if this machine
@@ -9,6 +12,7 @@ StemSetup.install()
 // way; `install()` re-reads the disk, so a later four-stem download upgrades
 // the full-lane provider too.
 MainActor.assumeIsolated {
+    StemModelDownloader.shared.prepareMetal = { try await ResidentStemSeparator.prepareMetal() }
     StemModelDownloader.shared.onInstalled = { StemSetup.install() }
     // Siri / Shortcuts: keep the "播放歌单 <name>" phrases in step with the
     // account's playlists. The provider lives in this module; see

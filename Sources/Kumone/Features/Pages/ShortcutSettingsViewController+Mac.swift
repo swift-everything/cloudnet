@@ -111,6 +111,9 @@ extension ShortcutAction {
         case .closeImmersive: return "xmark.circle"
         case .volumeUp: return "speaker.wave.2"
         case .volumeDown: return "speaker.wave.1"
+        case .increaseLyricsSize: return "textformat.size.larger"
+        case .decreaseLyricsSize: return "textformat.size.smaller"
+        case .resetLyricsSize: return "arrow.counterclockwise"
         }
     }
 }

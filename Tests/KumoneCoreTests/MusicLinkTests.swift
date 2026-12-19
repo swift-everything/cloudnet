@@ -25,7 +25,11 @@ struct MusicLinkTests {
 
     @Test func buildsAppLinksThatReadBack() {
         for link in [MusicLink.song(1), .playlist(2), .album(3), .artist(4), .radio(5), .program(6)] {
+            #if os(macOS)
+            #expect(link.appURL.absoluteString == "cloudnet://\(link.pathName)/\(link.id)")
+            #else
             #expect(link.appURL.absoluteString == "kumone://\(link.pathName)/\(link.id)")
+            #endif
             #expect(MusicLink(url: link.appURL) == link)
         }
     }
@@ -61,6 +65,7 @@ struct MusicLinkTests {
         ("https://y.music.1.com/m/radio?id=5", .radio(5)),
         ("https://music.1.com/song/media/outer/url?id=186016.mp3", .song(186016)),
         ("HTTPS://MUSIC.1.COM/#/Playlist?ID=4", .playlist(4)),
+        ("cloudnet://playlist/123", .playlist(123)),
         ("kumone://playlist/123", .playlist(123)),
         ("kumone://album?id=7", .album(7)),
         ("kumone://djradio/5", .radio(5)),
@@ -103,6 +108,7 @@ struct MusicLinkTests {
         ("分享Someone的单曲《晴天》：https://1cn.tv/XyZ9 (来自@某音乐)", "https://1cn.tv/XyZ9"),
         ("看看这个 https://example.com/a 和 https://music.1.com/playlist?id=5&userid=6 吧",
          "https://music.1.com/playlist?id=5&userid=6"),
+        ("用 cloudnet 打开 cloudnet://album/7 试试", "cloudnet://album/7"),
         ("用 Kumone 打开 kumone://album/7 试试", "kumone://album/7"),
         ("first https://y.music.1.com/m/song?id=1 then https://1cn.tv/zz", "https://y.music.1.com/m/song?id=1"),
     ])

@@ -18,13 +18,13 @@ enum KumoneIntentError: Error, Equatable {
     /// other string in the app.
     var spokenMessage: LocalizedStringResource {
         switch self {
-        case .setupRequired: return "请先打开 Kumone 完成首次设置。"
-        case .notLoggedIn: return "你还没有登录 Kumone，请先打开 App 登录。"
+        case .setupRequired: return "请先打开 App 完成首次设置。"
+        case .notLoggedIn: return "你还没有登录，请先打开 App 登录。"
         case .songNotFound(let query): return "没有找到“\(query)”。"
         case .songUnavailable(let name): return "“\(name)”暂时无法播放。"
         case .playlistNotFound: return "没有找到这个歌单。"
         case .nothingToPlay: return "这里暂时没有可以播放的歌曲。"
-        case .nothingPlaying: return "Kumone 现在没有在播放音乐。"
+        case .nothingPlaying: return "当前没有正在播放的音乐。"
         case .network: return "网络好像有问题，请稍后再试。"
         case .service: return "网易云音乐暂时没有响应，请稍后再试。"
         }

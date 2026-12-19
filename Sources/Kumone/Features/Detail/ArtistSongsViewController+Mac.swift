@@ -68,7 +68,7 @@ final class ArtistSongsViewController: NSViewController {
             section.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
         }
         let inset = Theme.Layout.contentInset
-        list.setHeader(header, insets: NSEdgeInsets(top: 12, left: inset, bottom: 16, right: inset))
+        list.setHeader(header, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: inset, bottom: 16, right: inset))
         footer.onRetry = { [weak self] in self?.loadMore() }
         footer.onVisible = { [weak self] in self?.loadMore() }
         list.setFooter(footer)

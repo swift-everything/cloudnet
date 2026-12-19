@@ -47,6 +47,10 @@ final class TrackListController: NSViewController {
     // MARK: Configuration
 
     let style: TrackRowStyle
+    private let rowLayout: TrackRowLayout
+    private var rowHeight: CGFloat {
+        TrackRowLayout.adjusted(rowLayout.height(for: style))
+    }
     var source: PlaySource = .none
     var context: PlayContext?
     var privileges: [Int: TrackPrivilege] = [:] {
@@ -128,8 +132,9 @@ final class TrackListController: NSViewController {
     private var player: PlayerService { .shared }
     private var account: AccountStore { .shared }
 
-    init(style: TrackRowStyle = .full) {
+    init(style: TrackRowStyle = .full, rowLayout: TrackRowLayout = .standard) {
         self.style = style
+        self.rowLayout = rowLayout
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -179,6 +184,12 @@ final class TrackListController: NSViewController {
         self.view = view
 
         configureDataSource()
+        SettingsManager.shared.$listDensity.dropFirst().removeDuplicates().receive(on: RunLoop.main)
+            .sinkOnMain { [weak self] _ in
+                guard let self else { return }
+                self.table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<self.table.numberOfRows))
+                self.table.reloadData()
+            }.store(in: &bag)
         NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: scrollView.contentView)
             .sinkOnMain { [weak self] _ in
                 self?.table.refreshHoverFromMouse()
@@ -258,13 +269,13 @@ final class TrackListController: NSViewController {
     private func checkNearEnd() {
         guard let onNearEnd, !nearEndFired, !tracks.isEmpty else { return }
         let remaining = table.bounds.height - scrollView.contentView.bounds.maxY
-        guard remaining < footerHeight + 10 * (style.desktopRowHeight + 1) else { return }
+        guard remaining < footerHeight + 10 * (rowHeight + 1) else { return }
         nearEndFired = true
         onNearEnd()
     }
 
     func scrollToTop() {
-        scrollView.contentView.scroll(to: .zero)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
@@ -286,7 +297,7 @@ final class TrackListController: NSViewController {
             case .footer: return self.footerCell
             case .track:
                 let cell = table.makeView(withIdentifier: TrackRowView.reuseIdentifier, owner: nil) as? TrackRowView
-                    ?? TrackRowView(style: self.style)
+                    ?? TrackRowView(style: self.style, rowLayout: self.rowLayout)
                 cell.delegate = self
                 self.configure(cell, item: item)
                 return cell
@@ -406,7 +417,7 @@ final class TrackListController: NSViewController {
         switch item {
         case .header: return headerHeight
         case .footer: return footerHeight
-        case .track: return style.desktopRowHeight + 1
+        case .track: return rowHeight + 1
         }
     }
 
@@ -602,7 +613,7 @@ extension TrackListController {
 
 extension TrackListController: NSTableViewDelegate, NSMenuDelegate, TrackRowViewDelegate {
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard let item = dataSource?.itemIdentifier(forRow: row) else { return style.desktopRowHeight + 1 }
+        guard let item = dataSource?.itemIdentifier(forRow: row) else { return rowHeight + 1 }
         return height(of: item)
     }
 
@@ -731,12 +742,12 @@ private final class TrackTableView: NSTableView, HoverSyncing {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        updateHover(at: convert(event.locationInWindow, from: nil))
+        updateHover(atWindowPoint: event.locationInWindow)
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        updateHover(at: convert(event.locationInWindow, from: nil))
+        updateHover(atWindowPoint: event.locationInWindow)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -752,8 +763,15 @@ private final class TrackTableView: NSTableView, HoverSyncing {
     /// Rows move under a still pointer while scrolling.
     func refreshHoverFromMouse() {
         guard let window else { return }
-        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        updateHover(at: visibleRect.contains(point) ? point : NSPoint(x: -1, y: -1))
+        updateHover(atWindowPoint: window.mouseLocationOutsideOfEventStream)
+    }
+
+    private func updateHover(atWindowPoint point: NSPoint) {
+        guard HoverSync.containsHit(self, at: point) else {
+            owner?.setHoveredRow(-1)
+            return
+        }
+        updateHover(at: convert(point, from: nil))
     }
 
     private func updateHover(at point: NSPoint) {

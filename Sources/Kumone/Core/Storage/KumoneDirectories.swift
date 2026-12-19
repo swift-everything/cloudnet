@@ -15,6 +15,12 @@ enum KumoneDirectories {
     private static func directory(for base: FileManager.SearchPathDirectory, sub: String?) -> URL {
         var url = FileManager.default.urls(for: base, in: .userDomainMask)[0]
             .appendingPathComponent("Kumone", isDirectory: true)
+        #if DEBUG
+        // Keep player-state.json and engine caches inside the offline test fixture too.
+        if KumonePaths.isOfflineUITest {
+            url = base == .applicationSupportDirectory ? KumonePaths.applicationSupport : KumonePaths.networkCache
+        }
+        #endif
         if let sub { url.appendPathComponent(sub, isDirectory: true) }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

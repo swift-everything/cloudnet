@@ -28,6 +28,18 @@ enum HoverSync {
     private static let pending = NSHashTable<NSWindow>.weakObjects()
     private static var observers: [NSObjectProtocol] = []
 
+    /// Tracking areas receive events even beneath a floating view. Use the
+    /// same frontmost hit as clicks, allowing a card or row's own children.
+    static func containsHit(_ view: NSView, at windowPoint: NSPoint) -> Bool {
+        guard let window = view.window, let hit = hitView(in: window, at: windowPoint) else { return false }
+        return hit === view || hit.isDescendant(of: view)
+    }
+
+    private static func hitView(in window: NSWindow, at point: NSPoint) -> NSView? {
+        guard let content = window.contentView, let frame = content.superview else { return nil }
+        return content.hitTest(frame.convert(point, from: nil))
+    }
+
     /// Called by a hoverable view whenever its hover state changes.
     static func track(_ view: NSView, hovering isHovering: Bool) {
         installIfNeeded()
@@ -51,11 +63,13 @@ enum HoverSync {
 
     /// Re-evaluates hover in `window` now.
     static func sync(_ window: NSWindow, clear: Bool = false) {
+        sync(window, at: clear ? nil : pointerLocation(in: window))
+    }
+
+    static func sync(_ window: NSWindow, at point: NSPoint?) {
         var chain = Set<ObjectIdentifier>()
         var targets: [HoverSyncing] = []
-        var point: NSPoint?
-        if !clear, let hit = viewUnderPointer(in: window) {
-            point = window.mouseLocationOutsideOfEventStream
+        if let point, let hit = hitView(in: window, at: point) {
             var view: NSView? = hit
             while let current = view {
                 chain.insert(ObjectIdentifier(current))
@@ -70,17 +84,16 @@ enum HoverSync {
         for target in targets { target.syncHover(chain: chain, point: point) }
     }
 
-    /// The deepest view under the pointer, if the pointer is over this key
-    /// window (and no other window covers that spot).
-    private static func viewUnderPointer(in window: NSWindow) -> NSView? {
+    /// Only deliver hover to an unobscured point in the active key window.
+    private static func pointerLocation(in window: NSWindow) -> NSPoint? {
         guard NSApp.isActive, window.isKeyWindow, window.isVisible,
-              let content = window.contentView, let frame = content.superview else { return nil }
+              let content = window.contentView else { return nil }
         let point = window.mouseLocationOutsideOfEventStream
         guard content.bounds.contains(content.convert(point, from: nil)),
               NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
         else { return nil }
-        window.contentView?.layoutSubtreeIfNeeded()
-        return frame.hitTest(frame.convert(point, from: nil))
+        content.layoutSubtreeIfNeeded()
+        return point
     }
 
     private static func installIfNeeded() {

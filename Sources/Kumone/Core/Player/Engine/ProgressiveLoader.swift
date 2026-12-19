@@ -40,8 +40,7 @@ private let loaderPacketsProc: AudioFileStream_PacketsProc = { clientData, byteC
 ///
 /// Public control methods (`start`/`cancel`/`seek`/`setDownloadSuspended`)
 /// may be called from the engine queue; they enqueue onto `workQueue`.
-/// The cheap estimate getters (`canSeek`/`estimatedDuration`/
-/// `downloadFinished`) are safe from any thread via `statLock`.
+/// The duration estimate and seek generation are guarded by `statLock`.
 final class ProgressiveLoader: NSObject, @unchecked Sendable {
 
     /// Decoded PCM output format; fires once, before the first `onBuffer`.
@@ -62,13 +61,12 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     /// `onCompleted` made the whole file unusable — no analysis, no AutoMix
     /// pick, no candidate downloads — until the song was nearly over, which is
     /// why the first track of every freshly started playlist never got an
-    /// analysis. Fires at most once, never after a seek abandoned the mirror.
+    /// analysis. Fires at most once, even across seeks.
     var onMirrorCompleted: ((_ bytes: Int64) -> Void)?
     var onError: ((Error) -> Void)?
 
     enum LoaderError: LocalizedError {
         case badStatus(Int)
-        case rangeNotSupported
         case parseFailed(OSStatus)
         case decodeFailed(OSStatus)
         case unsupportedFormat
@@ -77,7 +75,6 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .badStatus(let code): return "HTTP status \(code)"
-            case .rangeNotSupported: return "Server ignored the Range request"
             case .parseFailed(let status): return "Audio stream parse failed (\(status))"
             case .decodeFailed(let status): return "Audio decode failed (\(status))"
             case .unsupportedFormat: return "Unsupported stream format"
@@ -126,11 +123,9 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     private var cancelled = false
     private var failed = false
     private var suspended = false
-    private var needsDiscontinuity = false
-    private var expectPartialContent = false
-    /// The Range offset of the current request, so a retry on the twin host
-    /// reissues exactly the same request.
-    private var requestRangeOffset: Int64?
+    private var completed = false
+    private var firstOutputFrame: AVAudioFramePosition = 0
+    private var decodingGeneration = 0
     /// Whether the current request has had a response yet. Only a request
     /// that failed before one is retried on the twin: nothing has been parsed
     /// or mirrored from it, so the retry cannot splice two transfers.
@@ -149,17 +144,13 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
 
     // MARK: - Cross-thread estimates (guarded by statLock)
 
-    // Written on workQueue during parsing; read from the engine queue for
-    // seek decisions and duration estimates.
     private let statLock = NSLock()
-    private var dataOffset: Int64 = 0
+    private var requestedGeneration = 0
     private var audioDataByteCount: UInt64 = 0
     private var bitRate: UInt32 = 0
     private var parsedAudioBytes: Int64 = 0
     private var decodedFrames: AVAudioFramePosition = 0
     private var outSampleRate: Double = 0
-    private var converterReady = false
-    private var completed = false
 
     init(remoteURL: URL, formatHint: String?, partURL: URL,
          output: AVAudioFormat, queue: DispatchQueue) {
@@ -185,8 +176,7 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
 
     // MARK: - Estimates
 
-    /// Bytes of encoded audio per second of sound; used for both the duration
-    /// estimate and the CBR seek offset. VBR streams get an approximation.
+    /// Estimated bitrate is for duration only. It cannot place a VBR seek.
     /// Callers must hold `statLock`.
     private var bytesPerSecondLocked: Double? {
         if bitRate > 0 { return Double(bitRate) / 8 }
@@ -203,19 +193,6 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         return Double(audioDataByteCount) / bps
     }
 
-    /// True once enough of the stream is parsed to map seconds → bytes.
-    var canSeek: Bool {
-        statLock.lock()
-        defer { statLock.unlock() }
-        return converterReady && bytesPerSecondLocked != nil
-    }
-
-    var downloadFinished: Bool {
-        statLock.lock()
-        defer { statLock.unlock() }
-        return completed
-    }
-
     // MARK: - Lifecycle (public wrappers hop to workQueue)
 
     func start() {
@@ -230,41 +207,40 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     /// bounded. Pauses decoding, not the transfer; encoded bytes stay on disk.
     func setDownloadSuspended(_ suspend: Bool) {
         workQueue.async {
-            guard !self.cancelled, !self.failed, !self.downloadFinished,
+            guard !self.cancelled, !self.failed, !self.completed,
                   suspend != self.suspended else { return }
             self.suspended = suspend
             if !suspend { self.scheduleDrainIfNeeded() }
         }
     }
 
-    /// Restart the transfer from an estimated byte offset for `seconds`
-    /// (CBR estimate — not sample accurate; VBR streams land nearby).
-    ///
-    /// Limitations, by design (spec §3 allows the simplification):
-    /// - No-op until `canSeek` (bitrate unknown) — the engine must check first.
-    /// - Abandons the `.part` cache write: bytes are no longer contiguous, so
-    ///   `onMirrorCompleted` never fires and the caller must not commit the
-    ///   file.
-    /// - Relies on AudioFileStream discontinuity parsing; solid for MP3/ADTS,
-    ///   best effort for FLAC/M4A (an unparseable resync surfaces as an error
-    ///   and the caller falls back to a fresh load).
+    /// Invalidate old PCM immediately, including deliveries already queued on
+    /// the engine. Network completion is independent of this decoding pass.
     func seek(to seconds: TimeInterval) {
-        workQueue.async { self.seekOnQueue(to: seconds) }
+        guard let frame = AVAudioFramePosition(exactly: (max(0, seconds) * outputFormat.sampleRate).rounded()) else { return }
+        let generation = statLock.withLock {
+            requestedGeneration += 1
+            return requestedGeneration
+        }
+        workQueue.async { self.seekOnQueue(to: frame, generation: generation) }
     }
 
     // MARK: - workQueue implementations
 
-    private func startOnQueue() {
-        guard !cancelled else { return }
+    private func openParser() -> Bool {
         let clientData = Unmanaged.passUnretained(self).toOpaque()
         var sid: AudioFileStreamID?
         let status = AudioFileStreamOpen(clientData, loaderPropertyProc, loaderPacketsProc, typeHint, &sid)
         guard status == noErr, let sid else {
             fail(LoaderError.parseFailed(status))
-            return
+            return false
         }
         streamID = sid
+        return true
+    }
 
+    private func startOnQueue() {
+        guard !cancelled, openParser() else { return }
         do {
             byteBuffer = try ProgressiveAudioBuffer(mirroringTo: partURL)
         } catch {
@@ -278,7 +254,7 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
                 return
             }
         }
-        startRequest(rangeOffset: nil)
+        startRequest()
     }
 
     private func cancelOnQueue() {
@@ -289,6 +265,10 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         session?.invalidateAndCancel()
         session = nil
         byteBuffer = nil
+        closeParser()
+    }
+
+    private func closeParser() {
         if let streamID {
             AudioFileStreamClose(streamID)
             self.streamID = nil
@@ -299,36 +279,30 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         }
     }
 
-    private func seekOnQueue(to seconds: TimeInterval) {
-        guard !cancelled, !failed else { return }
-        statLock.lock()
-        let bps = converterReady ? bytesPerSecondLocked : nil
-        let offsetBase = dataOffset
-        let byteCount = audioDataByteCount
-        completed = false
-        statLock.unlock()
-        guard let bps else { return }
-        do {
-            byteBuffer = try ProgressiveAudioBuffer(mirroringTo: nil)
-        } catch {
-            fail(error)
-            return
-        }
-        if let converter { AudioConverterReset(converter) }
-        pendingPacketBytes.removeAll()
-        pendingPacketDescs.removeAll()
-        resetAccum()
-        needsDiscontinuity = true
+    /// Keep the original download contiguous. A forward jump skips already
+    /// decoded output up to the requested frame. For an earlier frame replay
+    /// the retained bytes through a fresh parser, including the file header.
+    private func seekOnQueue(to frame: AVAudioFramePosition, generation: Int) {
+        guard !cancelled, !failed, let byteBuffer,
+              statLock.withLock({ requestedGeneration == generation }) else { return }
+        decodingGeneration = generation
+        firstOutputFrame = frame
         suspended = false
-        networkDone = false
-        var offset = offsetBase + Int64(seconds * bps)
-        if byteCount > 0 {
-            offset = min(offset, offsetBase + Int64(byteCount) - 1)
+        resetAccum()
+        if frame < decodedFrames || completed {
+            closeParser()
+            byteBuffer.rewind()
+            statLock.withLock {
+                parsedAudioBytes = 0
+                decodedFrames = 0
+            }
+            completed = false
+            guard openParser() else { return }
         }
-        startRequest(rangeOffset: max(offsetBase, offset))
+        scheduleDrainIfNeeded()
     }
 
-    private func startRequest(rangeOffset: Int64?) {
+    private func startRequest() {
         task?.cancel()
         if session == nil {
             let delegateQueue = OperationQueue()
@@ -336,16 +310,8 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
             delegateQueue.underlyingQueue = workQueue
             session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: delegateQueue)
         }
-        requestRangeOffset = rangeOffset
         receivedResponse = false
-        var request = URLRequest(url: remoteURL)
-        if let rangeOffset {
-            request.setValue("bytes=\(rangeOffset)-", forHTTPHeaderField: "Range")
-            expectPartialContent = true
-        } else {
-            expectPartialContent = false
-        }
-        let newTask = session!.dataTask(with: request)
+        let newTask = session!.dataTask(with: remoteURL)
         task = newTask
         newTask.resume()
     }
@@ -362,6 +328,14 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         callbackQueue.async(execute: block)
     }
 
+    private func notifyDecoder(_ block: @escaping () -> Void) {
+        let generation = decodingGeneration
+        notify {
+            guard self.statLock.withLock({ self.requestedGeneration == generation }) else { return }
+            block()
+        }
+    }
+
     // MARK: - AudioFileStream callbacks (workQueue)
 
     fileprivate func handleProperty(streamID: AudioFileStreamID, propertyID: AudioFileStreamPropertyID) {
@@ -369,13 +343,6 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         case kAudioFileStreamProperty_DataFormat:
             var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
             AudioFileStreamGetProperty(streamID, propertyID, &size, &asbd)
-        case kAudioFileStreamProperty_DataOffset:
-            var offset: Int64 = 0
-            var size = UInt32(MemoryLayout<Int64>.size)
-            AudioFileStreamGetProperty(streamID, propertyID, &size, &offset)
-            statLock.lock()
-            dataOffset = offset
-            statLock.unlock()
         case kAudioFileStreamProperty_AudioDataByteCount:
             var count: UInt64 = 0
             var size = UInt32(MemoryLayout<UInt64>.size)
@@ -427,15 +394,15 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
             }
         }
 
+        let firstFormat = outFormat == nil
         outFormat = output
         converter = conv
         accumCapacity = AVAudioFrameCount(output.sampleRate / 2) // ~0.5s
         resetAccum()
         statLock.lock()
         outSampleRate = output.sampleRate
-        converterReady = true
         statLock.unlock()
-        notify { self.onFormat?(output) }
+        if firstFormat { notify { self.onFormat?(output) } }
     }
 
     /// Runs inside AudioFileStreamParseBytes. Only *queues* the compressed
@@ -478,11 +445,9 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
 
     private func parseOnQueue(_ data: Data) {
         guard let streamID else { return }
-        let flags: AudioFileStreamParseFlags = needsDiscontinuity ? .discontinuity : []
-        needsDiscontinuity = false
         let status = data.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return noErr }
-            return AudioFileStreamParseBytes(streamID, UInt32(raw.count), base, flags)
+            return AudioFileStreamParseBytes(streamID, UInt32(raw.count), base, [])
         }
         if status != noErr {
             fail(LoaderError.parseFailed(status))
@@ -595,14 +560,18 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     }
 
     private func deliver(_ buffer: AVAudioPCMBuffer) {
-        statLock.lock()
-        decodedFrames += AVAudioFramePosition(buffer.frameLength)
-        statLock.unlock()
+        let start = statLock.withLock {
+            let start = decodedFrames
+            decodedFrames += AVAudioFramePosition(buffer.frameLength)
+            return start
+        }
+        let skip = max(0, firstOutputFrame - start)
+        guard skip < buffer.frameLength else { return }
         guard accum != nil else {
-            notify { self.onBuffer?(buffer) }
+            fail(LoaderError.decodeFailed(OSStatus(memFullErr)))
             return
         }
-        var offset: AVAudioFrameCount = 0
+        var offset = AVAudioFrameCount(skip)
         while offset < buffer.frameLength {
             // Re-read every iteration: flushAccum() swaps self.accum for a
             // fresh buffer, and a stale local binding of the full one spins
@@ -632,7 +601,7 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     private func flushAccum() {
         guard let full = accum, full.frameLength > 0, let outFormat else { return }
         accum = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: accumCapacity)
-        notify { self.onBuffer?(full) }
+        notifyDecoder { self.onBuffer?(full) }
     }
 
     private func resetAccum() {
@@ -658,13 +627,6 @@ extension ProgressiveLoader: URLSessionDataDelegate {
             guard http.statusCode == 200 || http.statusCode == 206 else {
                 completionHandler(.cancel)
                 fail(LoaderError.badStatus(http.statusCode))
-                return
-            }
-            if expectPartialContent && http.statusCode != 206 {
-                // A 200 restarts from byte 0 while we assume mid-file; the
-                // position mapping would be wrong, so treat it as a failure.
-                completionHandler(.cancel)
-                fail(LoaderError.rangeNotSupported)
                 return
             }
         }
@@ -729,7 +691,7 @@ extension ProgressiveLoader: URLSessionDataDelegate {
               !triedTwinHost else { return false }
         triedTwinHost = true
         remoteURL = twin
-        startRequest(rangeOffset: requestRangeOffset)
+        startRequest()
         return true
     }
 
@@ -763,23 +725,20 @@ extension ProgressiveLoader: URLSessionDataDelegate {
 
     /// Clean end of stream with every byte parsed: flush the decoder tail
     /// and surface `onCompleted` (after all `onBuffer`s — `notify` preserves
-    /// order). Nothing arrives after this, so the session and the disk reader
-    /// go too; a later `seek` reopens both.
+    /// order). Retain the open reader until the deck releases this loader:
+    /// the cache may have renamed or evicted the file before a backward seek.
     private func finishOnQueue() {
-        guard !downloadFinished, !failed, !cancelled else { return }
+        guard !completed, !failed, !cancelled else { return }
         drainConverterTail()
         flushAccum()
-        statLock.lock()
         completed = true
-        statLock.unlock()
         session?.finishTasksAndInvalidate()
         session = nil
         task = nil
-        byteBuffer = nil
         pendingPacketBytes = []
         pendingPacketDescs = []
         scratchPacketBytes = []
         scratchPacketDescs = []
-        notify { self.onCompleted?() }
+        notifyDecoder { self.onCompleted?() }
     }
 }

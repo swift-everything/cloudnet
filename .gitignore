@@ -12,3 +12,18 @@ ios/Config/CarPlay.local.xcconfig
 ios/Config/Generated/
 # Per-machine TestFlight signing (team ID); see ios/Config/TestFlight.xcconfig
 ios/Config/TestFlight.local.xcconfig
+
+# Local handoff notes, build outputs and signing material
+/HANDOFF.md
+/work/tmp/
+/version.env
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.dmg
+*.dSYM/
+*.xcarchive/

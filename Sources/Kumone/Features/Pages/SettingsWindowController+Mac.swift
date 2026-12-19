@@ -2,23 +2,22 @@
 import AppKit
 import Combine
 
-/// The Settings window (⌘,): a fixed 520×620 grouped form, as the SwiftUI
-/// `Settings` scene drew it, with sub-pages (存储空间, 快捷键, a custom
-/// source) pushed in place. The compact titlebar carries the back button and
-/// the page title. Closing the window returns it to the root page.
+/// Resizable preferences window with native toolbar categories and
+/// in-place navigation for settings such as shortcuts and storage.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    static let contentSize = NSSize(width: 520, height: 620)
+    static let contentSize = NSSize(width: 580, height: 620)
     let navigation = SettingsNavigationController(root: SettingsViewController())
 
     init() {
         let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: Self.contentSize),
-                                    styleMask: [.titled, .closable], backing: .buffered, defer: true)
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
         window.contentViewController = navigation
         window.title = String(localized: "设置")
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.toolbarStyle = .unifiedCompact
+        window.contentMinSize = NSSize(width: 505, height: 410)
+        window.toolbarStyle = .preference
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -87,9 +86,10 @@ final class SettingsNavigationController: NSViewController, NSToolbarDelegate {
         self.window = window
         let toolbar = NSToolbar(identifier: "KumoneSettingsToolbar")
         toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
+        toolbar.displayMode = .iconAndLabel
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        toolbar.selectedItemIdentifier = tabIDs.first
         updateChrome()
     }
 
@@ -138,18 +138,44 @@ final class SettingsNavigationController: NSViewController, NSToolbarDelegate {
 
     @objc private func goBack() { pop() }
 
+    private let categories = [(String(localized: "外观"), "paintpalette"), (String(localized: "播放"), "play.circle"),
+                              (String(localized: "存储"), "internaldrive"), (String(localized: "通用"), "gearshape"),
+                              (String(localized: "账号"), "person.crop.circle"), (String(localized: "AI 与 MCP"), "sparkles")]
+    private var tabIDs: [NSToolbarItem.Identifier] {
+        categories.indices.map { NSToolbarItem.Identifier("settings.category.\($0)") }
+    }
+    @objc private func changeTab(_ item: NSToolbarItem) {
+        guard let index = tabIDs.firstIndex(of: item.itemIdentifier) else { return }
+        popToRoot()
+        guard (pages.first as? SettingsViewController)?.category != index else { return }
+        let page = SettingsViewController()
+        page.category = index
+        hide(pages[0])
+        pages = [page]
+        show(page)
+    }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { tabIDs }
+
     // MARK: NSToolbarDelegate
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.backIdentifier]
+        [Self.backIdentifier] + tabIDs
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.backIdentifier]
+        [Self.backIdentifier] + tabIDs
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if let index = tabIDs.firstIndex(of: itemIdentifier) {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.label = categories[index].0
+            item.image = NSImage(systemSymbolName: categories[index].1, accessibilityDescription: item.label)
+            item.target = self
+            item.action = #selector(changeTab(_:))
+            return item
+        }
         guard itemIdentifier == Self.backIdentifier else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.label = String(localized: "返回")

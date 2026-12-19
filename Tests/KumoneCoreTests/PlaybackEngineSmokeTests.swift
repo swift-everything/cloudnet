@@ -501,6 +501,39 @@ struct PlaybackEngineSmokeTests {
         #expect(finished, ".deckFinished(.a) should arrive after the 6s file drains")
     }
 
+    @Test(arguments: [44_100.0, 48_000.0])
+    func seekingOnPausedStreamUsesCommittedFile(sampleRate: Double) async throws {
+        guard await audioOutputAvailable.value else { return }
+        let name = "seek-promote-\(Int(sampleRate))"
+        let caf = try Fixtures.writeSineCAF(seconds: 9, sampleRate: sampleRate, channels: 2, name: name)
+        let file = try ProgressiveLoaderFLACTests.flacFixture(from: caf, name: name)
+        let server = try TestHTTPServer(serving: Data(contentsOf: file))
+        defer { server.stop() }
+        let mirror = Fixtures.dir.appendingPathComponent(name + "-mirror.flac")
+        let result = await withWatchdog(name, timeout: 15) { () -> (Double?, Double, Double) in
+            let engine = PlaybackEngine()
+            let log = EventLog(engine)
+            defer { engine.stopAll() }
+            engine.outputVolume = 0
+            engine.startStreaming(from: server.url, formatHint: "flac", writingTo: mirror, on: .a)
+            engine.play(deck: .a, from: 0)
+            guard log.wait(timeout: 5, for: { if case .streamDownloadCompleted(.a) = $0 { return true }; return false })
+            else { return (nil, -1, -1) }
+            engine.pause()
+            let duration = engine.seek(deck: .a, to: 6.5, completedStream: mirror)
+            engine.seek(deck: .a, to: 1.5)
+            engine.seek(deck: .a, to: 4.25)
+            Thread.sleep(forTimeInterval: 0.3)
+            let paused = engine.position(of: .a)
+            engine.resume()
+            return (duration, paused, pollPosition(engine, deck: .a, past: 4.65, timeout: 3))
+        }
+        let (duration, paused, resumed) = try #require(result)
+        #expect(abs((duration ?? 0) - 9) < 0.05)
+        #expect(abs(paused - 4.25) < 0.01)
+        #expect(resumed > 4.65 && resumed < 5.5)
+    }
+
     // (b) seek / pause / resume semantics on a file deck.
     @Test func seekPauseResume() async throws {
         guard await audioOutputAvailable.value else { return }

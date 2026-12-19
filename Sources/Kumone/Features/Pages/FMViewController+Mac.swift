@@ -54,6 +54,15 @@ final class FMViewController: NSViewController {
         super.viewDidLoad()
         coalescedChanges(of: player) { [weak self] in self?.update(animated: true) }.store(in: &bag)
         coalescedChanges(of: account) { [weak self] in self?.update(animated: false) }.store(in: &bag)
+        SettingsManager.shared.$showMainWindowAmbientBackground
+            .sinkDistinctOnMain { [weak self] enabled in
+                guard let self else { return }
+                // Let the shared cover gradient show through. Keep FM's
+                // original blurred backdrop when that setting is off.
+                self.backdrop.isHidden = enabled
+                self.updateBackdrop(animated: false)
+            }
+            .store(in: &bag)
         update(animated: false)
     }
 
@@ -63,6 +72,11 @@ final class FMViewController: NSViewController {
     }
 
     // MARK: State
+
+    private func updateBackdrop(animated: Bool) {
+        let url = backdrop.isHidden ? nil : track?.album.picUrl?.resizedImageURL(384)
+        backdrop.setCover(url, animated: animated)
+    }
 
     private func update(animated: Bool) {
         let signedIn = account.hasAuthCookie
@@ -88,7 +102,7 @@ final class FMViewController: NSViewController {
         }
 
         let track = self.track
-        backdrop.setCover(track?.album.picUrl?.resizedImageURL(384), animated: animated)
+        updateBackdrop(animated: animated)
         if track?.id != shownTrackID {
             shownTrackID = track?.id
             cover.url = track?.album.picUrl?.resizedImageURL(768)
