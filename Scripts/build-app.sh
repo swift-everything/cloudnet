@@ -44,8 +44,7 @@ STEM_RESOURCES_VERSION="$GIT_COMMIT-$BUILD_NUMBER"
 EXTRA_FLAGS=()
 # Keep local checkout paths out of release binaries, including MLX __FILE__ strings.
 if [ "$CONF" = "release" ]; then
-  EXTRA_FLAGS+=(-Xcc "-ffile-prefix-map=$ROOT=." -Xcxx "-ffile-prefix-map=$ROOT=."
-                -Xswiftc -file-prefix-map -Xswiftc "$ROOT=.")
+  EXTRA_FLAGS+=(-Xcc "-fmacro-prefix-map=$ROOT=." -Xcxx "-fmacro-prefix-map=$ROOT=.")
 fi
 for flag in ${SWIFT_BUILD_FLAGS:-}; do
   EXTRA_FLAGS+=("$flag")
