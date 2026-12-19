@@ -10,11 +10,22 @@
 
 ## Quick start
 
-Requires **macOS 15 or later** on Apple Silicon or Intel. The universal DMG for version 0.1.0 is about 22 MB. This test build is ad hoc signed and has not been notarized by Apple.
+Requires **macOS 15 or later** on Apple Silicon or Intel. [Download the universal 0.1.0 DMG](https://github.com/swift-everything/cloudnet/releases/download/v0.1.0/cloudnet-0.1.0-macOS-universal-r2.dmg) (about 22 MB, with installation instructions in English and Chinese). This test build is ad hoc signed and has not been notarized by Apple.
 
-1. **Install.** Open the DMG and drag **cloudnet** to Applications. If you have the source archive, [build the app](#build-from-source) first. Quit [Kumone](https://github.com/missuo/kumone) before switching. Both apps share sign-in data, your library, and playback history. Existing `kumone://` links still work.
+1. **Install.** Quit [Kumone](https://github.com/missuo/kumone) or cloudnet if either is running. Open the DMG, drag **cloudnet** to Applications, then open it from there. If Apple cannot verify the app, see [First launch](#first-open). Your login, library, listening history and `kumone://` links still work. If you downloaded the source archive, [build the app](#build-from-source) first.
 2. **Play a song.** Open cloudnet. If **Before You Start** appears, answer the two arithmetic questions and click **Get Started**. Choose **Search** in the sidebar, enter a song title, and play a result. To access your playlists, click **Sign In** and scan the QR code with the NetEase Cloud Music mobile app.
 3. **Connect AI (optional).** Keep cloudnet running. Press `⌘ ,`, open **AI & MCP**, turn on **Enable local MCP**, and click **Copy Prompt**. Paste it into a trusted AI client on the same Mac that supports local `stdio` servers. Once connected, ask “What’s playing in cloudnet?”
+
+<a id="first-open"></a>
+
+### If macOS says “cloudnet Not Opened”
+
+If Apple cannot verify cloudnet, click **Done**. Continue only if you trust the source and your DMG’s SHA-256 matches the entry for that filename on the [release page](https://github.com/swift-everything/cloudnet/releases/tag/v0.1.0).
+
+1. Go to **System Settings → Privacy & Security**.
+2. Scroll to **Security**, find cloudnet and click **Open Anyway**. Authenticate and confirm **Open** if prompted. This option is available for about an hour after a launch attempt. If it expires, try opening cloudnet from Applications again.
+
+Stop if the checksum differs or macOS says the app is damaged or will harm your computer. [Apple’s guide](https://support.apple.com/en-us/102445)
 
 ### Set up with an agent
 
