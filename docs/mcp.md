@@ -1,5 +1,7 @@
 # 让 AI 操作 cloudnet
 
+[English](mcp-en.md) · [返回 cloudnet](../README_CN.md)
+
 ## 首次连接
 
 1. 打开 cloudnet 并保持运行。先把应用放在准备长期使用的位置，Prompt 会包含本机的程序路径。

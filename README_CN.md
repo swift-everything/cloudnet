@@ -1,141 +1,72 @@
-> [!IMPORTANT]
-> 本仓库与网易云音乐没有任何关系，也不包含任何网易云音乐的域名和 API 地址。
+<p align="right"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<div align="right">
+<p align="center"><img src="docs/icon.png" width="96" alt=""></p>
+<h1 align="center">cloudnet</h1>
 
-[English](README.md) | **简体中文**
+<p align="center"><strong>轻量的 macOS 原生网易云音乐客户端</strong></p>
+<p align="center">用熟悉的 Apple Music 布局听网易云歌单，也可以让 AI 帮你点歌、调整队列、回顾最近听过的音乐。</p>
 
-</div>
-
-<div align="center">
-
-<img src="docs/icon.png" width="140" alt="cloudnet" />
-
-# cloudnet
-
-**轻量的原生 macOS 网易云音乐客户端**
-
-Apple Music 风格界面 · 同步歌词 · 迷你播放器 · 本地 MCP
-
-[![Platform](https://img.shields.io/badge/platform-macOS%2015%2B-blue?logo=apple)](#构建)
-[![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
-[![License](https://img.shields.io/badge/license-LGPL--3.0--only-orange)](LICENSE)
-
-<table>
-  <caption>上游 Kumone 界面截图</caption>
-  <tr>
-    <td><img src="docs/screenshot-home.png" alt="推荐" /></td>
-    <td><img src="docs/screenshot-nowplaying.png" alt="沉浸播放页" /></td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshot-daily.png" alt="每日推荐" /></td>
-    <td><img src="docs/screenshot-lyrics.png" alt="歌词面板" /></td>
-  </tr>
-</table>
-
-</div>
-
-cloudnet 基于 [Kumone](https://github.com/missuo/kumone) 开发，保留原有的登录状态、音乐库和播放记录。macOS 版支持 `cloudnet://` 和旧的 `kumone://` 链接。iOS 工程继续使用 Kumone 名称。
-
-## 功能
-
-- 🔐 **扫码登录** — 官方 App 扫码，Cookie 本地持久化，自动续期
-- 🏠 **推荐** — 每日推荐、私人漫游、心动模式、推荐歌单、雷达歌单（私人雷达系列，按账号个性化）、排行榜、新碟上架、推荐歌手
-- 🧭 **精选** — 分类歌单（精品 / 官方 / 排行榜 / 场景分类）无限滚动
-- 🎵 **播放** — AVPlayer 引擎，标准 ~ Hi-Res 音质可选（黑胶 VIP 可播无损，自动回落），随机 / 单曲循环 / 列表循环，下一首播放队列，灰色歌曲识别
-- 🚗 **CarPlay（iOS，按需开启）** — Now Playing、分类音乐库、播放队列与搜索模板已写入二进制；激活需 [Apple 授权的 CarPlay 音频能力](https://developer.apple.com/contact/carplay/)，大多数账号不会被授予。默认关闭以保证开源源码树可直接编译，详见下方[启用 CarPlay](#启用-carplayios)
-- 🔓 **灰色歌曲解锁** — 原生实现常见解锁音源（pyncmd / 酷我 / 酷狗），无版权或试听歌曲自动匹配第三方音源
-- 🖼 **沉浸播放页** — 封面取色渐变背景 + 大封面 + 大字同步歌词（点击播放条封面进入，Esc 退出）
-- 📻 **私人漫游** — 沉浸式 FM 页面，不喜欢 / 切歌
-- 📝 **歌词** — 侧边玻璃面板，逐行同步 + 翻译，点击跳转
-- 🪟 **桌面歌词** — LyricsX 风格悬浮置顶歌词（含翻译），可拖动、位置持久化，所有空间与全屏应用上可见
-- 📚 **音乐库** — 我喜欢的音乐、创建 / 收藏的歌单、收藏专辑、关注歌手、最近播放、音乐云盘
-- ✏️ **歌单管理** — 新建 / 删除 / 收藏歌单、添加 / 移除歌曲、红心
-- 🔍 **搜索** — 综合 / 单曲 / 歌手 / 专辑 / 歌单，热搜词占位
-- ⌨️ **系统集成** — 媒体键 / 控制中心（Now Playing）、听歌打卡、退出后恢复播放队列
-- ☁️ **iCloud 同步** — 多设备之间接续播放听歌状态、设置偏好及登录态；基于 iCloud Drive 共享目录实现，无中心服务器（详见 [iCloud 同步说明](docs/icloud-sync/icloud-sync.md)）
-- 🌐 **多语言** — 简体中文与英文界面，跟随系统语言
+![cloudnet 主页，侧栏、专辑和推荐歌单下方是居中的悬浮播放栏](docs/screenshots/zh-Hans/home.webp)
 
 ## 安装
 
-要求 macOS 15+（Universal：Apple Silicon 与 Intel 均支持）。
+支持 **macOS 15 及以上版本**，兼容 Apple Silicon 和 Intel。0.1.0 通用测试版的 DMG 约 22 MB，采用临时签名，未经 Apple 公证。
 
-请用下方的[构建命令](#构建)生成 `.build/app/cloudnet.app`。首次切换前退出 Kumone，两个版本共用本地数据。连接 AI 客户端请参阅 [MCP 配置](docs/mcp.md)。
+1. 打开 DMG，把 **cloudnet** 拖到「应用程序」。如果下载的是源码，请先[从源码构建](#从源码构建)。
+2. 首次打开时，如果出现「开始之前」，答完两道算术题，点击「开始使用」。
+3. 点侧栏左下角的「登录账号」，用网易云音乐手机端扫码，即可访问喜欢的音乐、歌单和每日推荐。
 
-本地构建采用临时签名。只有在构建时配置了 cloudnet 的 Sparkle 公钥，应用才会启用更新功能。
+从 [Kumone](https://github.com/missuo/kumone) 迁移时，请先退出 Kumone。两个应用共用登录状态、音乐库和播放记录，原有的 `kumone://` 链接仍然可用。
 
-### iOS / iPadOS（侧载）
+## 听歌
 
-上游 Kumone 每次发版都会附带**无签名**的 `Kumone-iOS-x.y.z.ipa`（iOS 16+）。Kumone 是非官方客户端，不会上架 App Store 或 TestFlight，请用侧载工具以自己的 Apple ID 签名安装 —— [AltStore](https://altstore.io)、[SideStore](https://sidestore.io)、[Sideloadly](https://sideloadly.io) 或 Xcode 均可。iOS 26+ 的 Tab Bar 使用系统原生 Liquid Glass；iOS 16–25 则回退为仿制的玻璃栏。
+点播放栏里的封面进入**沉浸播放**，背景会随封面变色。右下角可以切换歌词、评论和队列。点任意一句同步歌词跳到对应位置，按 `Esc` 返回。
 
-更新：iOS 应用无法自我替换。设置 → 关于 → **检查更新** 会提示是否有新版本并给出下载链接，下载新 IPA 后用同一工具重新安装即可，登录状态与设置会保留。AltStore / SideStore 也可通过 source 自动追踪发布：添加源地址 <https://github.com/missuo/kumone/releases/latest/download/altstore.json>，之后每次发版都会自动出现在更新列表里。
+![沉浸播放，左侧显示封面和控制按钮，右侧高亮当前歌词](docs/screenshots/zh-Hans/now-playing.webp)
 
-#### 应用内自动更新（仅限 TrollStore / 巨魔）
+- **歌词**　用右下角的设置按钮切换居中或左对齐。主窗口显示歌词时，按 `⌘ +` 放大、`⌘ −` 缩小、`⌘ 0` 还原字号。
+- **播放栏**　悬停在进度条上预览时间和歌词。右键点随机或循环按钮，可以直接选择播放模式。
+- **离线收听**　在歌曲菜单或歌单页面选择下载，之后从侧栏的「已下载」进入。可用音质与下载权限取决于曲目和账号。
+- **迷你播放器**　点沉浸播放左上角的小窗按钮。展开歌词或队列后，拖动窗口下边缘调整高度。
+- **听歌统计**　在「设置 → 通用」查看每天、每月或每年的收听时长、播放次数和跳过次数。统计只涵盖这台 Mac 上启用记录期间的播放。
 
-在装有 **[TrollStore](https://github.com/opa334/TrollStore)（巨魔）** 的设备上，Kumone 可自我更新：设置 → 关于 → **检查更新**（启动时也会检查）会带进度圆环下载新 IPA，并通过 `apple-magnifier://install?url=…` 移交给 TrollStore 一键自动安装 —— 与 Dopamine 的机制相同。此功能**仅在 TrollStore 下可用**：普通 AltStore/SideStore 侧载版以个人证书签名，没有在设备上安装 IPA 的权限，因此会降级为打开发布页手动重新侧载。
+<p align="center">
+  <img src="docs/screenshots/zh-Hans/mini.webp" width="42%" alt="迷你播放器，封面上方可切换歌词和队列">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/zh-Hans/report.webp" width="38%" alt="听歌统计，按月查看每天的收听时长">
+</p>
 
-### 启用 CarPlay（iOS）
+## 让 AI 控制播放
 
-CarPlay 的实现代码已完整存在于 `Sources/Kumone/Core/CarPlay/`，但**默认构建完全不包含 CarPlay**：既没有 `com.apple.developer.carplay-audio` entitlement，也没有 `UISupportsCarPlay` 和 CarPlay scene 声明。该 entitlement 需要先向 Apple 提交 CarPlay 音频应用[申请](https://developer.apple.com/contact/carplay/)并获批，未授权就打开会导致签名失败：
+cloudnet 内置本地 MCP 服务，默认关闭。连接后，可以在 AI 客户端里试试下面几种说法。
 
-> Entitlement com.apple.developer.carplay-audio not found and could not be
-> included in profile.
+> 放 15 首适合傍晚散步的华语流行歌，只放进播放队列，不要建歌单。
 
-因此 CarPlay 改为一条命令按需开启：
+> 把接下来的歌按歌手交错排列，保留正在播放的这首。
+
+> 比较这周和上周的听歌时长，列出我最近收听时长最多的三位歌手。
+
+按 `⌘ ,` 打开「设置 → AI 与 MCP」，开启「启用本机 MCP」，点击「复制 Prompt」。把内容粘贴到同一台 Mac 上支持本地 `stdio` 的可信 AI 客户端，按提示连接，并保持 cloudnet 运行。
+
+**听歌统计和歌单写入需要单独授权。** 新建私人歌单、添加或移除歌曲会在 cloudnet 内请求确认。AI 客户端可能把获准读取的数据发给模型服务商，请勿公开连接 Prompt。详见 [MCP 配置、权限和示例](docs/mcp.md)。
+
+## 从源码构建
+
+使用 Xcode 26 或更高版本，在项目根目录执行以下命令。若本地缺少 MLX 的 Metal 资源，构建脚本会用 Python 3 下载并校验固定版本。
 
 ```bash
-make configure-carplay   # 开启
-make configure           # 切回默认的无 CarPlay 构建
+SWIFT_BUILD_FLAGS="--build-system native" \
+ARCHES="arm64 x86_64" \
+FETCH_MLX_METALLIB=1 \
+Scripts/build-app.sh release
 ```
 
-`make configure-carplay` 会基于 `Config/Info.plist` 与 `Config/KumoneIOS.entitlements` 派生出带 CarPlay 的副本放进 `ios/Config/Generated/`，再写一个 `ios/Config/CarPlay.local.xcconfig` 把构建指过去。这三个文件都不纳入 git，且**完全不改动 Xcode 工程文件** —— 开启 CarPlay 后 `git status` 依然干净，不会产生任何需要 review 的 diff。
+构建产物位于 `.build/app/cloudnet.app`。本地构建默认关闭自动更新。截图来自 cloudnet 的离线演示环境，曲目、歌词和收听记录均为示例。
 
-拿到 Apple 授权后：
+[更新日志](CHANGELOG.md) · [iCloud 同步](docs/icloud-sync/icloud-sync.md) · [iOS 与 CarPlay](docs/ios-zh.md)
 
-1. 在 [Apple Developer → Identifiers](https://developer.apple.com/account/resources/identifiers/list) 为你的 App ID 勾选 **CarPlay (Audio)** 能力。
-2. 重新生成 provisioning profile 以携带新能力。
-3. 执行 `make configure-carplay`。
-4. `Cmd + Shift + K` 清理后在真机重新构建。
+## 致谢与许可
 
-没有车也可以测试：Xcode ▸ Open Developer Tool ▸ Simulator，然后 I/O ▸ External Displays ▸ CarPlay。
+cloudnet 基于 [Kumone](https://github.com/missuo/kumone) 开发，Mac 界面使用 Swift 和 AppKit。上游项目参考了 [YesPlayMusic](https://github.com/qier222/YesPlayMusic)、[kaset](https://github.com/sozercan/kaset)、[LyricsX](https://github.com/ddddxxx/LyricsX) 和开源音源匹配项目。
 
-## 构建
-
-要求 macOS 15+、Xcode 26+。
-
-```bash
-export SWIFT_BUILD_FLAGS="--build-system native"
-swift build --build-system native # 编译
-Scripts/build-app.sh           # 打包 .app（输出 .build/app/cloudnet.app）
-ARCHES="arm64 x86_64" FETCH_MLX_METALLIB=1 Scripts/build-app.sh release  # 构建通用发布版
-Scripts/compile_and_run.sh     # 杀进程 → 重新打包 → 启动
-```
-
-## 架构
-
-```
-Sources/Kumone/
-├── Core/
-│   ├── API/            # RequestCrypto（weapi/eapi 加密）、MusicClient（传输 + Cookie）、MusicAPI（约 50 个端点）
-│   ├── Models/         # 统一 Track 模型（兼容新旧两种 JSON 格式）、歌词解析器
-│   ├── Player/         # PlayerService（队列 / 随机 / 循环 / FM / URL 解析）、UnblockService、NowPlayingManager
-│   ├── Storage/        # AccountStore、SettingsManager、两级图片缓存
-│   └── Sync/           # SyncService（跨设备接续播放、偏好设置及登录态同步，基于 iCloud Drive）
-├── DesignSystem/       # 设计 token、按钮样式（hover 缩放 / 行高亮 / chip）、骨架屏、卡片、跑马灯、封面取色
-└── Features/           # 各页面 + 播放条 + 沉浸播放页 + 歌词/队列面板
-```
-
-不依赖任何第三方 API 服务器：weapi（AES-CBC 双层 + RSA）与 eapi（AES-ECB + MD5 摘要）加密为原生 Swift 实现。
-
-## Credits
-
-上游 Kumone 是从零编写的 Swift 实现，未复制以下项目的代码，但深度参考了它们的设计与实现思路，在此致谢：
-
-- [YesPlayMusic](https://github.com/qier222/YesPlayMusic)（MIT，© qier222）— 功能设计，以及参考其 API 设计规范
-- [kaset](https://github.com/sozercan/kaset)（MIT，© sozercan）— UI 设计系统、动效与 SwiftPM 打包方案的参考
-- 开源灰色歌曲解锁服务项目（LGPL-3.0-only）— 参考其 API 设计规范与音源匹配策略（`UnblockService.swift` 为独立的 Swift 重新实现）
-- [LyricsX](https://github.com/ddddxxx/LyricsX)（MPL-2.0，© ddddxxx）— 桌面歌词窗口的设计参考（窗口配置、屏幕比例定位；`DesktopLyrics.swift` 为独立的 AppKit 实现）
-
-## 协议与说明
-
-本项目以 [LGPL-3.0-only](LICENSE) 协议开源（随附 [GPL-3.0](COPYING) 文本）。仅供学习交流，音乐数据与版权归各自权利人及音源平台所有。不支持下载、无社交功能。
+这是独立开发的非官方客户端，与网易云音乐及 Apple 无隶属关系。代码采用 [LGPL-3.0-only](LICENSE) 许可，附 [GPL-3.0 全文](COPYING)。音乐及相关内容的权利归各自权利人所有。

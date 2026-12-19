@@ -1,199 +1,72 @@
-> [!IMPORTANT]
-> This repository has no affiliation with NetEase Cloud Music, and contains none of its domains or API addresses.
+<p align="right"><strong>English</strong> · <a href="README_CN.md">简体中文</a></p>
 
-<div align="right">
+<p align="center"><img src="docs/icon.png" width="96" alt=""></p>
+<h1 align="center">cloudnet</h1>
 
-**English** | [简体中文](README_CN.md)
+<p align="center"><strong>A lightweight, native NetEase Cloud Music client for macOS</strong></p>
+<p align="center">Browse your library in an Apple Music–inspired layout. Ask your AI client to play a song, arrange the queue, or recap your week in music.</p>
 
-</div>
+![cloudnet Home with new albums, recommended playlists, and a floating player bar](docs/screenshots/en/home.webp)
 
-<div align="center">
+## Install
 
-<img src="docs/icon.png" width="140" alt="cloudnet" />
+Requires **macOS 15 or later** on Apple Silicon or Intel. The universal DMG for version 0.1.0 is about 22 MB. This test build is ad hoc signed and has not been notarized by Apple.
 
-# cloudnet
+1. Open the DMG and drag **cloudnet** to Applications. If you have the source archive, [build the app](#build-from-source) first.
+2. If **Before You Start** appears on first launch, answer the two arithmetic questions and click **Get Started**.
+3. Click **Sign In** at the bottom of the sidebar. Scan the QR code with the NetEase Cloud Music mobile app to access your liked songs, playlists, and daily recommendations.
 
-**A lightweight, native NetEase Cloud Music client for macOS**
+Switching from [Kumone](https://github.com/missuo/kumone)? Quit it before opening cloudnet. Both apps share sign-in data, your library, and playback history. Existing `kumone://` links still work.
 
-Apple Music–inspired interface · Synced lyrics · Mini player · Local MCP
+## Listen
 
-[![Platform](https://img.shields.io/badge/platform-macOS%2015%2B-blue?logo=apple)](#building)
-[![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
-[![License](https://img.shields.io/badge/license-LGPL--3.0--only-orange)](LICENSE)
+Click the cover in the player bar to open **Now Playing**. The background picks up colors from the artwork. Switch between lyrics, comments, and the queue at the bottom right. Click a synced line to jump to it or press `Esc` to return.
 
-<table>
-  <caption>Screenshots from upstream Kumone</caption>
-  <tr>
-    <td><img src="docs/screenshot-home.png" alt="Home" /></td>
-    <td><img src="docs/screenshot-nowplaying.png" alt="Now Playing" /></td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshot-daily.png" alt="Daily Recommendations" /></td>
-    <td><img src="docs/screenshot-lyrics.png" alt="Lyrics Panel" /></td>
-  </tr>
-</table>
+![Now Playing with album artwork, playback controls, and the current lyric centered on the right](docs/screenshots/en/now-playing.webp)
 
-</div>
+- **Lyrics** — Choose centered or left-aligned lyrics in the bottom-right controls. With lyrics visible in the main window, use `⌘ +`, `⌘ −`, and `⌘ 0` to increase, decrease, or reset the text size.
+- **Player bar** — Hover over the timeline to preview the time and lyrics. Right-click shuffle or repeat to pick a mode.
+- **Offline listening** — Download tracks from the song menu or a playlist, then open **Downloaded** in the sidebar. Availability and audio quality depend on the track and your account.
+- **Mini player** — Click the small window button at the top left of Now Playing. Open lyrics or the queue, then drag the bottom edge to adjust the height.
+- **Listening stats** — Open **Settings → General** to see listening time, plays, and skips by day, month, or year. Reports cover only playback recorded on this Mac.
 
-cloudnet builds on [Kumone](https://github.com/missuo/kumone) and keeps your existing sign-in, library and playback history. The Mac app accepts both `cloudnet://` and legacy `kumone://` links. The iOS project retains the Kumone name.
+<p align="center">
+  <img src="docs/screenshots/en/mini.webp" width="42%" alt="Mini player with lyrics and queue controls over the album artwork">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/en/report.webp" width="38%" alt="Listening Stats with a calendar showing daily listening activity">
+</p>
 
-## Features
+## Play music with AI
 
-- 🔐 **QR code login** — scan with the official app; cookies are persisted locally and auto-refreshed
-- 🏠 **Home** — daily recommendations, Personal FM, Heartbeat Mode, recommended playlists, radar playlists (Personal Radar family, personalized per account), charts, new albums, recommended artists
-- 🧭 **Explore** — category playlists (curated / official / charts / mood) with infinite scrolling
-- 🎵 **Playback** — AVPlayer engine, Standard to Hi-Res quality (lossless with 黑胶 VIP, automatic fallback), shuffle / repeat one / repeat all, play-next queue, gray track detection
-- 🚗 **CarPlay (iOS, opt-in)** — Now Playing, tabbed library, queue, and search templates ship in the binary; activation requires an [Apple CarPlay audio entitlement](https://developer.apple.com/contact/carplay/), which is not granted to most accounts. Build defaults to disabled so the source tree stays open-source-friendly; see [Enabling CarPlay](#enabling-carplay-ios) below
-- 🔓 **Gray track unblocking** — native implementation of the common unblock sources (pyncmd / Kuwo / Kugou); unavailable or trial-only tracks automatically resolve from third-party sources
-- 🖼 **Immersive now-playing page** — artwork-tinted gradient backdrop, large artwork, big synced lyrics (click the player-bar artwork to open, Esc to close)
-- 📻 **Personal FM** — immersive roaming page with trash / skip
-- 📝 **Lyrics** — glass side panel with line-synced lyrics + translation, click to seek
-- 🪟 **Desktop lyrics** — LyricsX-style floating always-on-top lyric line with translation; draggable, persisted position, visible across Spaces and full-screen apps
-- 📚 **Library** — liked songs, created / subscribed playlists, saved albums, followed artists, recently played, cloud disk
-- ✏️ **Playlist management** — create / delete / subscribe playlists, add / remove tracks, heart songs
-- 🔍 **Search** — aggregate / songs / artists / albums / playlists, trending keyword placeholder
-- ⌨️ **System integration** — media keys / Control Center (Now Playing), scrobbling, playback queue restored across launches
-- ☁️ **iCloud Sync** — hand off playback progress and queues between Mac and iPhone, sync preferences, and share sign-in sessions; works via iCloud Drive shared folders and natively supports sideloaded builds without central servers (see [documentation](docs/icloud-sync/icloud-sync.md))
-- 🌐 **Localization** — English and Simplified Chinese, following the system language
+cloudnet includes a local MCP server, disabled by default. Once connected, try asking your AI client for a mix, a new queue order, or a listening report.
 
-## Installation
+> Play 15 Mandopop songs for an evening walk. Keep them in the queue without saving a playlist.
 
-Requires macOS 15+ (Universal: Apple Silicon and Intel).
+> Reorder the next tracks so the same artist never plays twice in a row. Keep the current song playing.
 
-Follow the [build instructions](#building) to create `.build/app/cloudnet.app`. Quit Kumone before starting cloudnet because both versions share local data. See [MCP setup](docs/mcp.md) to connect an AI client.
+> Compare my listening time this week with last week and name the three artists I spent the most time listening to.
 
-Local builds are ad hoc signed. Automatic updates are disabled unless the build provides the cloudnet Sparkle public key.
+Press `⌘ ,` and open **AI & MCP**. Turn on **Enable local MCP**, then click **Copy Prompt**. Paste the prompt into a trusted AI client on the same Mac that supports local `stdio` servers. Follow its setup steps and keep cloudnet running.
 
-### iOS / iPadOS (sideload)
+**Listening history and playlist changes require separate permissions.** cloudnet asks for confirmation before creating a private playlist or adding or removing tracks. The AI client may send data it can read to its model provider. Keep the connection prompt private. See the [MCP setup and permissions guide](docs/mcp-en.md).
 
-Upstream Kumone releases include an **unsigned** `Kumone-iOS-x.y.z.ipa` (iOS 16+). Kumone
-is an unofficial client and will not be on the App Store or TestFlight, so
-install it with a sideloading tool that signs the IPA with your own Apple ID —
-[AltStore](https://altstore.io), [SideStore](https://sidestore.io),
-[Sideloadly](https://sideloadly.io) or Xcode all work. On iOS 26+ the tab bar is the system’s native Liquid Glass; on iOS 16–25 it falls back to a simulated glass bar.
+## Build from source
 
-Updating: iOS apps can't replace themselves. Settings → About → **Check for
-Updates** tells you when a newer release exists and links to it; download the
-new IPA and reinstall with the same tool — sign-in state and settings are kept.
-AltStore / SideStore can also track the release automatically: add the source
-<https://github.com/missuo/kumone/releases/latest/download/altstore.json> and
-new versions show up in their update list on their own.
-
-#### In-app auto-update (TrollStore only)
-
-On a device with **[TrollStore](https://github.com/opa334/TrollStore)** (巨魔),
-Kumone updates itself: Settings → About → **Check for Updates** (it also checks
-on launch) downloads the new IPA with a progress ring and hands it to TrollStore
-via `apple-magnifier://install?url=…` for a one-tap, fully automatic install —
-the same mechanism Dopamine uses. This works **only under TrollStore**: a plain
-AltStore/SideStore sideload is signed with a personal certificate and has no way
-to install an IPA on-device, so there it degrades to opening the release page
-for a manual re-sideload.
-
-### Enabling CarPlay (iOS)
-
-CarPlay support is fully implemented in `Sources/Kumone/Core/CarPlay/`, but the
-**default build ships none of it**: no `com.apple.developer.carplay-audio`
-entitlement, no `UISupportsCarPlay`, and no CarPlay scene declaration. Apple
-only grants that entitlement after you submit a CarPlay audio app
-[application](https://developer.apple.com/contact/carplay/), and building with
-it unapproved fails to sign with:
-
-> Entitlement com.apple.developer.carplay-audio not found and could not be
-> included in profile.
-
-So CarPlay is a one-command opt-in instead:
+Use Xcode 26 or later. Run the following from the project root. If the MLX Metal library is missing, the script uses Python 3 to download and verify a pinned copy.
 
 ```bash
-make configure-carplay   # enable
-make configure           # back to the default, CarPlay-free build
+SWIFT_BUILD_FLAGS="--build-system native" \
+ARCHES="arm64 x86_64" \
+FETCH_MLX_METALLIB=1 \
+Scripts/build-app.sh release
 ```
 
-`make configure-carplay` derives a CarPlay copy of `Config/Info.plist` and
-`Config/KumoneIOS.entitlements` into `ios/Config/Generated/`, then writes
-`ios/Config/CarPlay.local.xcconfig` to point the build at them. All three files
-are untracked, and the Xcode project itself is never modified — so enabling
-CarPlay leaves `git status` clean and produces nothing to review.
+You’ll find the app at `.build/app/cloudnet.app`. Automatic updates are off by default for local builds. Screenshots use cloudnet’s offline demo with sample music, lyrics, and listening history.
 
-Once your developer account has the entitlement approved:
+[Changelog](CHANGELOG.md) · [iCloud sync](docs/icloud-sync/icloud-sync.md) · [iOS and CarPlay](docs/ios.md)
 
-1. Apply for and obtain the **CarPlay (Audio)** capability for your App ID in
-   [Apple Developer → Identifiers](https://developer.apple.com/account/resources/identifiers/list).
-2. Regenerate the provisioning profile so it carries the new capability.
-3. Run `make configure-carplay`.
-4. `Cmd + Shift + K` and rebuild on a device.
+## Credits and license
 
-To test without a car, use the CarPlay Simulator: Xcode ▸ Open Developer Tool ▸
-Simulator, then I/O ▸ External Displays ▸ CarPlay.
+cloudnet builds on [Kumone](https://github.com/missuo/kumone) and uses Swift and AppKit for its Mac interface. The upstream project drew on [YesPlayMusic](https://github.com/qier222/YesPlayMusic), [kaset](https://github.com/sozercan/kaset), [LyricsX](https://github.com/ddddxxx/LyricsX), and open-source music matching projects.
 
-### TestFlight (iOS)
-
-The sideload build updates itself from GitHub releases (TrollStore hand-off or
-an IPA download), which App Review does not allow. Builds for App Store Connect
-therefore use the `TestFlight` configuration: Release plus
-`ios/Config/TestFlight.xcconfig`, which writes `KumoneDistribution = testflight`
-into Info.plist. `DistributionChannel` reads it at launch and hides the
-in-app updater; everything else is the same binary. Debug and Release are
-untouched, so CI and contributors keep the sideload build.
-
-```bash
-export KUMONE_TEAM_ID=XXXXXXXXXX          # or DEVELOPMENT_TEAM in ios/Config/TestFlight.local.xcconfig
-make testflight                           # archive + export .build/testflight/export/KumoneIOS.ipa
-make testflight UPLOAD=1                  # archive + upload to App Store Connect
-make testflight UPLOAD=1 CARPLAY=1        # once the carplay-audio entitlement is approved
-```
-
-The version comes from the latest `v*` tag and the build number from the commit
-count, the same as the release workflow; override with
-`Scripts/testflight.sh --version 0.4.0 --build 1234`. Set `ASC_KEY_ID`,
-`ASC_ISSUER_ID` and `ASC_KEY_PATH` to an App Store Connect API key for
-unattended provisioning and upload; without them Xcode's signed-in account is
-used. `CARPLAY=1` goes through the same `make configure-carplay` overlay as a
-device build, so it fails to sign until the App ID has the capability.
-
-
-## Building
-
-Requires macOS 15+ and Xcode 26+.
-
-```bash
-export SWIFT_BUILD_FLAGS="--build-system native"
-swift build --build-system native # compile
-Scripts/build-app.sh           # package the .app (outputs .build/app/cloudnet.app)
-ARCHES="arm64 x86_64" FETCH_MLX_METALLIB=1 Scripts/build-app.sh release  # Universal release build
-Scripts/compile_and_run.sh     # kill → repackage → relaunch
-```
-
-## Architecture
-
-```
-Sources/Kumone/
-├── Core/
-│   ├── API/            # RequestCrypto (weapi/eapi encryption), MusicClient (transport + cookies), MusicAPI (~50 endpoints)
-│   ├── Models/         # unified Track model (tolerates both JSON shapes), lyrics parser
-│   ├── Player/         # PlayerService (queue / shuffle / repeat / FM / URL resolution), UnblockService, NowPlayingManager
-│   ├── Storage/        # AccountStore, SettingsManager, two-tier image cache
-│   └── Sync/           # SyncService (cross-device playback handoff, preferences & login sync via iCloud Drive)
-├── DesignSystem/       # design tokens, button styles (hover scale / row highlight / chips), skeletons, cards, marquee, artwork palette
-└── Features/           # pages + player bar + immersive now-playing + lyrics/queue panels
-```
-
-No third-party API server involved: weapi (double AES-CBC + RSA) and eapi
-(AES-ECB + MD5 digest) encryption are implemented natively in Swift.
-
-## Credits
-
-The upstream Kumone client was written from scratch in Swift. No code was copied from the projects
-below, but their design and implementation ideas were referenced extensively:
-
-- [YesPlayMusic](https://github.com/qier222/YesPlayMusic) (MIT, © qier222) — feature design, and a reference for their API design conventions
-- [kaset](https://github.com/sozercan/kaset) (MIT, © sozercan) — UI design system, motion, and SwiftPM packaging approach
-- The open-source gray-track unblock server project (LGPL-3.0-only) — a reference for their API design conventions and source matching strategy (`UnblockService.swift` is an independent Swift reimplementation)
-- [LyricsX](https://github.com/ddddxxx/LyricsX) (MPL-2.0, © ddddxxx) — desktop lyrics window design reference (window configuration, screen-factor positioning; `DesktopLyrics.swift` is an independent AppKit implementation)
-
-## License
-
-Licensed under [LGPL-3.0-only](LICENSE) (the [GPL-3.0](COPYING) text is
-included alongside). For learning and personal use only — all music data and
-rights belong to their respective owners and source platforms. No
-downloading, no social features.
+cloudnet is an independent, unofficial client with no affiliation to NetEase Cloud Music or Apple. The code is licensed under [LGPL-3.0-only](LICENSE), with the [GPL-3.0 text](COPYING) included. Music and related content belong to their respective rights holders.
