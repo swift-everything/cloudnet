@@ -121,7 +121,7 @@ final class NowPlayingOverlay {
         if let host, isDismissing {
             // Reversed mid-way: bring it back up.
             isDismissing = false
-            host.activity()
+            container.controller = host
             animate(host.view, up: true, animated: animated)
             return
         }
@@ -140,10 +140,9 @@ final class NowPlayingOverlay {
         // begins from a finished first frame instead of waiting on it.
         controller.view.layoutSubtreeIfNeeded()
         host = controller
-        container.activity = { [weak controller] in controller?.activity() }
         container.isActive = true
         container.window?.acceptsMouseMovedEvents = true
-        controller.activity()
+        container.controller = controller
         container.window?.invalidateCursorRects(for: container)
         animate(controller.view, up: true, animated: animated)
         controller.view.window?.makeFirstResponder(controller.view)
@@ -156,7 +155,7 @@ final class NowPlayingOverlay {
     private func dismiss(animated: Bool) {
         guard let host, !isDismissing else { return }
         isDismissing = true
-        host.endIdle()
+        container.controller = nil
         #if DEBUG
         if animated { FramePacingProbe.shared.measure("dismiss", in: container) }
         #endif
@@ -169,7 +168,6 @@ final class NowPlayingOverlay {
             self.host = nil
             if MainWindowVisibility.shared.isOnScreen { self.parked = host }
             self.isDismissing = false
-            self.container.activity = nil
             self.container.isActive = false
             self.container.window?.invalidateCursorRects(for: self.container)
             let handlers = self.dismissalHandlers
@@ -202,8 +200,7 @@ final class NowPlayingOverlay {
            let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
            let surface = coverPlane.layer, !cover.bounds.isEmpty, !source.bounds.isEmpty {
             let small = source.convert(source.bounds, to: coverPlane)
-            let inset = cover.bounds.width * (1 - host.coverScale) / 2
-            let large = cover.convert(cover.bounds.insetBy(dx: inset, dy: inset), to: coverPlane)
+            let large = host.coverFrame(in: coverPlane)
             let start = interrupted ?? (up ? small : large)
             let end = up ? large : small
             let floating = CALayer()
@@ -293,7 +290,12 @@ final class NowPlayingOverlay {
 /// arrow cursor over the whole page: AppKit cursor rects ignore hit-testing,
 /// so the page's cursor would otherwise leak from views beneath (#6).
 final class NowPlayingContainerView: FlippedView {
-    var activity: (() -> Void)?
+    weak var controller: NowPlayingViewController? {
+        didSet {
+            oldValue?.endIdle()
+            controller?.beginIdle()
+        }
+    }
     var isActive = false
 
     override init(frame frameRect: NSRect) {

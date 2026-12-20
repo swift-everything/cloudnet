@@ -215,6 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Close the anchored card before its enclosing player.
         if event.keyCode == 53,
            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+            // A modal sheet gets first refusal even while key focus is changing.
+            if event.window?.attachedSheet != nil { return event }
             if LyricsOptionsButton.dismissCard(in: event.window) { return nil }
             if event.window === shared?.mainWindow, PlayerService.shared.showNowPlaying {
                 PlayerService.shared.showNowPlaying = false

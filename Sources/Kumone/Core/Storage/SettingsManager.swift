@@ -761,7 +761,7 @@ final class SettingsManager: ObservableObject {
         albumCoverGradient = defaults.bool(forKey: Keys.albumGradient)
         listDensity = max(-1, min(1, defaults.integer(forKey: "mac.listDensity")))
         showsSeekPreview = defaults.flag("mac.showsSeekPreview", default: true)
-        idleControls = max(0, min(2, defaults.object(forKey: "mac.idleControls") as? Int ?? 1))
+        idleControls = max(0, min(2, defaults.object(forKey: "mac.idleControls") as? Int ?? 2))
         let idle = defaults.integer(forKey: "mac.idleDelay")
         idleDelay = [2, 3, 5, 10].contains(idle) ? idle : 3
         listeningLog = defaults.flag("mac.listeningLog", default: true)

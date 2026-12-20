@@ -277,6 +277,140 @@ struct DisplaySettingsTests {
     }
 
     #if DEBUG
+    @Test func immersiveIdleIgnoresLyricsAndStationaryPointerButRearmsAtHiddenControls() async throws {
+        let settings = SettingsManager.shared
+        let original = settings.idleControls
+        let stored = UserDefaults.standard.object(forKey: "mac.idleControls")
+        defer {
+            settings.idleControls = original
+            UserDefaults.standard.set(stored, forKey: "mac.idleControls")
+        }
+        settings.idleControls = 1
+        let bounds = NSRect(x: 0, y: 0, width: 960, height: 660)
+        let window = MainAppWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let overlay = NowPlayingContainerView(frame: bounds)
+        window.contentView = overlay
+        let page = NowPlayingViewController()
+        page.view.frame = bounds
+        overlay.addSubview(page.view)
+        page.view.layoutSubtreeIfNeeded()
+        overlay.controller = page
+        defer { overlay.controller = nil; window.contentView = nil }
+        func move(_ x: CGFloat, _ y: CGFloat) throws {
+            let point = page.view.convert(NSPoint(x: x, y: y), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 0, pressure: 0))
+            window.sendEvent(event)
+        }
+        let timer = try #require(page.debugIdleTimer)
+        let deadline = timer.fireDate
+        try move(710, 300)
+        try move(740, 295)
+        #expect(timer.fireDate == deadline)
+        try move(120, 25)
+        let cover = try #require(page.coverView)
+        let originalCover = cover.frame
+        let links = try #require(page.view.subviews.first { $0 is TrackLinksView })
+        let transport = try #require(page.view.subviews.first { $0 is TransportRowView })
+        let originalTransport = transport.frame
+        await NSAnimationContext.runAnimationGroup { _ in timer.fire() }
+        #expect(abs(cover.frame.midY - bounds.midY) <= 0.5)
+        #expect(links.alphaValue == 0 && transport.alphaValue == 0)
+        #expect(transport.frame == originalTransport)
+        try move(120, 25)
+        try move(680, 340)
+        #expect(page.debugIdleTimer == nil)
+        try move(124, 25)
+        #expect(cover.frame == originalCover)
+        #expect(transport.frame == originalTransport)
+        let rearmed = try #require(page.debugIdleTimer)
+        overlay.controller = nil
+        #expect(!rearmed.isValid)
+    }
+
+    @Test func artworkOnlyStartsQuietAndDistinguishesCrossingFromHovering() throws {
+        let settings = SettingsManager.shared
+        let original = settings.idleControls
+        let stored = UserDefaults.standard.object(forKey: "mac.idleControls")
+        defer {
+            settings.idleControls = original
+            UserDefaults.standard.set(stored, forKey: "mac.idleControls")
+        }
+        settings.idleControls = 2
+        let bounds = NSRect(x: 0, y: 0, width: 1020, height: 740)
+        let window = MainAppWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let overlay = NowPlayingContainerView(frame: bounds)
+        window.contentView = overlay
+        let page = NowPlayingViewController()
+        page.view.frame = bounds
+        overlay.addSubview(page.view)
+        page.view.layoutSubtreeIfNeeded()
+        overlay.controller = page
+        defer { overlay.controller = nil; window.contentView = nil }
+        let cover = try #require(page.coverView)
+        let frame = cover.frame
+        let links = try #require(page.view.subviews.first { $0 is TrackLinksView })
+        let transport = try #require(page.view.subviews.first { $0 is TransportRowView })
+        func move(_ x: CGFloat, _ y: CGFloat) throws {
+            let point = page.view.convert(NSPoint(x: x, y: y), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 0, pressure: 0))
+            window.sendEvent(event)
+        }
+        #expect(links.alphaValue == 0 && transport.alphaValue == 0)
+        #expect(page.debugIdleTimer == nil)
+        try move(frame.midX, frame.midY)
+        let pending = try #require(page.debugCoverHoverTimer)
+        try move(840, 300)
+        #expect(!pending.isValid && page.debugIdleTimer == nil)
+        try move(frame.midX, frame.midY)
+        try #require(page.debugCoverHoverTimer).fire()
+        let activeFrame = cover.frame
+        let originalLayout = ImmersivePlayerLayout(size: bounds.size, hasColumn: true, vinyl: false)
+        #expect(activeFrame == originalLayout.artwork)
+        #expect(transport.frame == originalLayout.transport)
+        try #require(page.debugIdleTimer).fire()
+        #expect(cover.frame == frame)
+        #expect(transport.frame == originalLayout.transport)
+        try move(frame.midX, frame.maxY + 6)
+        #expect(page.debugIdleTimer != nil)
+        #expect(page.debugCoverHoverTimer == nil)
+        #expect(cover.frame == activeFrame)
+        overlay.controller = nil
+        overlay.controller = page
+        #expect(cover.frame == frame)
+        #expect(links.alphaValue == 0 && transport.alphaValue == 0)
+        try move(frame.midX - 12, frame.midY)
+        let leaving = try #require(page.debugCoverHoverTimer)
+        overlay.controller = nil
+        #expect(!leaving.isValid)
+    }
+
+    @Test func immersiveWindowControlsFollowFullScreenWithoutResizingOrRebuilding() {
+        let bounds = NSRect(x: 0, y: 0, width: 960, height: 660)
+        let window = MainAppWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let overlay = NowPlayingContainerView(frame: bounds)
+        window.contentView = overlay
+        let page = NowPlayingViewController()
+        page.view.frame = bounds
+        overlay.addSubview(page.view)
+        overlay.controller = page
+        defer { overlay.controller = nil; window.contentView = nil }
+        #expect(page.debugWindowControls.frame.minX == 100)
+        window.fullScreenTarget = true
+        #expect(page.debugWindowControls.frame.minX == 8)
+        window.fullScreenTarget = false
+        #expect(page.debugWindowControls.frame.minX == 100)
+        overlay.controller = nil
+        window.fullScreenTarget = true
+        overlay.controller = page
+        #expect(page.debugWindowControls.frame.minX == 8)
+        window.fullScreenTarget = nil
+        #expect(page.debugWindowControls.frame.minX == 100)
+    }
+
     @Test func miniPlayerReanchorsPausedLyricsAfterExpandingVertically() async throws {
         let feed = LyricsFeed.shared
         let lines = (0..<28).map { i in
@@ -382,6 +516,24 @@ struct DisplaySettingsTests {
         #expect(layout.metadata.maxX == layout.transport.maxX)
         #expect(layout.transport.midX == size.width / 4)
         #expect(abs(layout.transport.midY - 618) <= 2)
+    }
+
+    @Test func idleCoverMovesOnlyVerticallyAndKeepsItsOriginalSize() {
+        for size in [CGSize(width: 1020, height: 640), CGSize(width: 1250, height: 880),
+                     CGSize(width: 1512, height: 948), CGSize(width: 3440, height: 1440)] {
+            for hasColumn in [true, false] {
+                for vinyl in [true, false] {
+                    let layout = ImmersivePlayerLayout(size: size, hasColumn: hasColumn, vinyl: vinyl)
+                    #expect(layout.artwork.maxY < layout.metadata.minY)
+                    #expect(layout.transport.maxY <= size.height - 50)
+                    #expect(abs(layout.transport.midX - layout.artwork.midX) <= 1)
+                    #expect(layout.artwork.size == layout.idleArtwork.size)
+                    #expect(layout.artwork.midX == layout.idleArtwork.midX)
+                    #expect(abs(layout.idleArtwork.midY - size.height / 2) <= 0.5)
+                    if hasColumn { #expect(layout.transport.maxX < layout.column.minX) }
+                }
+            }
+        }
     }
 
     @Test func immersivePlayerKeepsControlsInsideItsColumn() {

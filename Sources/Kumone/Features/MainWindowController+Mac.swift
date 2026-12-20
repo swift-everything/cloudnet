@@ -177,24 +177,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Window state
 
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
+        -> NSApplication.PresentationOptions {
+        // Let AppKit reveal the detached toolbar with the menu bar, even in the library.
+        proposedOptions.union([.fullScreen, .autoHideToolbar])
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        (window as? MainAppWindow)?.fullScreenTarget = true
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        (window as? MainAppWindow)?.fullScreenTarget = false
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { finishFullScreenChange() }
+    func windowDidExitFullScreen(_ notification: Notification) { finishFullScreenChange() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishFullScreenChange() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { finishFullScreenChange() }
+
+    private func finishFullScreenChange() {
+        (window as? MainAppWindow)?.fullScreenTarget = nil
+        applyToolbarVisibility()
+        refreshWindowVisibility()
+        reportToggleEdge()
+        shell?.view.needsLayout = true
+    }
+
     private func observeWindow(_ window: NSWindow) {
         let center = NotificationCenter.default
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
                      NSWindow.didChangeOcclusionStateNotification] {
             center.publisher(for: name, object: window)
                 .sinkOnMain { [weak self] _ in self?.refreshWindowVisibility() }
-                .store(in: &bag)
-        }
-        // Full screen hands the titlebar and toolbar to a system window of
-        // their own; re-assert the immersive state once that settles.
-        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
-            center.publisher(for: name, object: window)
-                .sinkOnMain { [weak self] _ in
-                    self?.applyToolbarVisibility()
-                    self?.refreshWindowVisibility()
-                    self?.reportToggleEdge()
-                    self?.shell?.view.needsLayout = true
-                }
                 .store(in: &bag)
         }
         center.publisher(for: NSView.frameDidChangeNotification, object: settingsButton)
@@ -243,6 +258,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 final class MainAppWindow: NSWindow {
     weak var nowPlayingContainer: NowPlayingContainerView?
 
+    // The style mask can change after the last resize of a full-screen transition.
+    var fullScreenTarget: Bool? {
+        didSet { nowPlayingContainer?.controller?.layoutWindowControls() }
+    }
+    var fullScreenForLayout: Bool { fullScreenTarget ?? styleMask.contains(.fullScreen) }
+
     private func activeCapsuleSearchField() -> CapsuleSearchField? {
         var node = firstResponder as? NSView
         while let current = node {
@@ -253,12 +274,11 @@ final class MainAppWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if let page = nowPlayingContainer, page.isActive {
-            switch event.type {
-            case .mouseMoved, .leftMouseDragged, .keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel:
-                page.activity?()
-            default: break
-            }
+        let player = nowPlayingContainer?.controller
+        player?.handleActivity(event)
+        // Sliders and buttons can consume mouse-up inside a nested tracking loop.
+        defer {
+            if event.type == .leftMouseDown { player?.finishControlTrackingIfReleased() }
         }
         switch event.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:

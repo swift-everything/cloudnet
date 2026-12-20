@@ -113,6 +113,7 @@ final class NowPlayingViewController: NSViewController {
         artwork.onPress = { [weak self] in self?.artworkPressed() }
         links.onOpenDestination = { [weak self] destination in self?.onOpenDestination?(destination) }
         lyricsOptionsGlass.contentView.addPinned(lyricsOptions)
+        lyricsOptions.onCardClose = { [weak self] in self?.activity() }
         columnSwitch.onChange = { [weak self] page in self?.setColumnPage(page) }
         sortButton.toolTip = String(localized: "评论排序")
         sortButton.setAccessibilityLabel(String(localized: "评论排序"))
@@ -153,7 +154,8 @@ final class NowPlayingViewController: NSViewController {
     // MARK: Observation
 
     private func observe() {
-        settings.$idleControls.combineLatest(settings.$idleDelay)
+        // The initial presentation chooses its own visibility before the cover transition.
+        settings.$idleControls.combineLatest(settings.$idleDelay).dropFirst()
             .receive(on: RunLoop.main).sinkOnMain { [weak self] _ in self?.activity() }.store(in: &bag)
         player.$currentTrack
             .sinkOnMain { [weak self] track in
@@ -249,25 +251,121 @@ final class NowPlayingViewController: NSViewController {
     }
 
     private var idleTimer: Timer?
-    private var hiddenMode = 0
+    private var coverHoverTimer: Timer?
+    private var playbackArea = CGRect.zero
+    private var controlsHidden = false
+    private var idleActive = false
+    private var lastPointer: NSPoint?
+    private var trackingControl = false
+    private lazy var controls: [NSView] = [
+        windowControls, volume, columnSwitch, lyricsOptionsGlass, likeButton, moreButton,
+        titleLabel, vipBadge, links, scrubber, transport
+    ]
+
     func animateBackdrop(_ animation: CAAnimation) { backdrop.layer?.add(animation, forKey: "expand") }
     var coverView: NSView? { turntable == nil ? artwork : nil }
-    var coverScale: CGFloat { artwork.currentScale }
+
+    func coverFrame(in plane: NSView) -> CGRect {
+        // A return flight can start while the cover is still sliding. Its
+        // model frame already points to the destination at that point.
+        let layer = artwork.layer
+        let moving = layer?.animation(forKey: "coverSlide") != nil
+        let frame = moving ? (layer?.presentation()?.frame ?? artwork.frame) : artwork.frame
+        let inset = frame.width * (1 - artwork.currentScale) / 2
+        return root.convert(frame.insetBy(dx: inset, dy: inset), to: plane)
+    }
+
     func prepareCover(_ image: NSImage) {
         artwork.setImage(image, animated: false)
         artwork.finishReveal()
     }
 
-    func endIdle() {
-        idleTimer?.invalidate()
-        idleTimer = nil
-        displayControls(0, animated: false)
+    func beginIdle() {
+        idleActive = true
+        lastPointer = root.window?.mouseLocationOutsideOfEventStream
+        // A parked page can be reattached at the same size in a different window mode.
+        layoutWindowControls()
+        artworkView.layer?.removeAnimation(forKey: "coverSlide")
+        // Both timed modes have the same resting state. Only their first frame differs.
+        setControlsHidden(settings.idleControls == 2, animated: false)
+        if !controlsHidden { activity() }
     }
 
-    func activity() {
-        if hiddenMode != 0 { displayControls(0, animated: true) }
-        guard view.window != nil, settings.idleControls > 0, player.isPlaying,
-              player.showNowPlaying, columnPage == .lyrics else {
+    func endIdle() {
+        idleActive = false
+        lastPointer = nil
+        trackingControl = false
+        idleTimer?.invalidate()
+        idleTimer = nil
+        cancelCoverHover()
+        // Only the traffic lights belong to the underlying window. Don't flash
+        // the song info or playback buttons back on during the return flight.
+        for button in windowButtons { button.alphaValue = 1 }
+    }
+
+    func handleActivity(_ event: NSEvent) {
+        guard idleActive, settings.idleControls != 0 else { return }
+        switch event.type {
+        case .keyDown:
+            activity()
+        case .leftMouseUp, .leftMouseDragged:
+            guard trackingControl else { return }
+            if event.type == .leftMouseUp { trackingControl = false }
+            activity()
+        case .mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel:
+            let point = event.locationInWindow
+            // AppKit may resend mouseMoved as layers or tracking areas change under a still pointer.
+            if event.type == .mouseMoved, point == lastPointer { return }
+            lastPointer = point
+            let local = root.convert(point, from: nil)
+            let overArtwork = artworkView.frame.contains(local)
+            if event.type == .mouseMoved, overArtwork, controlsHidden {
+                // A quick pass across the cover on the way to the lyrics stays quiet.
+                if coverHoverTimer == nil {
+                    coverHoverTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.activity() }
+                    }
+                }
+                return
+            }
+            let overControl = overArtwork || isNearControl(local)
+            if event.type == .leftMouseDown { trackingControl = overControl }
+            if overControl || (controlsHidden && event.type == .leftMouseDown) {
+                activity()
+            } else {
+                cancelCoverHover()
+            }
+        default: break
+        }
+    }
+
+    private func cancelCoverHover() {
+        coverHoverTimer?.invalidate()
+        coverHoverTimer = nil
+    }
+
+    func finishControlTrackingIfReleased() {
+        guard trackingControl, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        trackingControl = false
+        activity()
+    }
+
+    private func isNearControl(_ point: NSPoint) -> Bool {
+        guard root.bounds.contains(point) else { return false }
+        if playbackArea.contains(point) { return true }
+        // Keep the activation zones even when alpha is zero and AppKit skips hit testing.
+        if point.x < windowControls.frame.minX, point.y < windowControls.frame.maxY { return true }
+        let margin: CGFloat = controlsHidden ? 16 : 0
+        return controls.contains {
+            !$0.isHidden && $0.frame.insetBy(dx: -margin, dy: -margin).contains(point)
+        }
+    }
+
+    private func activity() {
+        guard idleActive else { return }
+        cancelCoverHover()
+        if controlsHidden { setControlsHidden(false, animated: true) }
+        guard settings.idleControls > 0 else {
             idleTimer?.invalidate()
             idleTimer = nil
             return
@@ -279,33 +377,43 @@ final class NowPlayingViewController: NSViewController {
         }
         idleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let window = self.view.window, self.player.isPlaying,
-                      self.player.showNowPlaying, self.columnPage == .lyrics else { return }
-                if window.attachedSheet != nil || !window.isKeyWindow && NSApp.isActive || NSEvent.pressedMouseButtons != 0 {
+                guard let self, self.idleActive else { return }
+                self.idleTimer = nil
+                // Closing the settings card starts a fresh countdown.
+                guard !self.lyricsOptions.isCardOpen else { return }
+                if self.root.window?.attachedSheet != nil || (self.trackingControl && NSEvent.pressedMouseButtons & 1 != 0) {
                     self.activity()
                     return
                 }
-                self.displayControls(self.settings.idleControls, animated: true)
+                self.trackingControl = false
+                self.setControlsHidden(self.settings.idleControls != 0, animated: true)
             }
         }
     }
 
-    private func displayControls(_ mode: Int, animated: Bool) {
-        guard hiddenMode != mode else { return }
-        hiddenMode = mode
-        let edges: [NSView] = [windowControls, volume, columnSwitch, lyricsOptionsGlass, likeButton, moreButton]
-        let playback: [NSView] = [titleLabel, vipBadge, links, scrubber, transport]
-        let windowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
-            .compactMap { view.window?.standardWindowButton($0) }
+    private var windowButtons: [NSButton] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            .compactMap { root.window?.standardWindowButton($0) }
+    }
+
+    private func setControlsHidden(_ hidden: Bool, animated: Bool) {
+        controlsHidden = hidden
+        let animate = animated && !MacMotion.reduceMotion
+        placeArtwork(in: playerLayout, animated: animate)
+        let alpha: CGFloat = hidden ? 0 : 1
+        guard animate else {
+            for control in controls + windowButtons { control.alphaValue = alpha }
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated && !MacMotion.reduceMotion ? (mode == 0 ? 0.16 : 0.38) : 0
-            for control in edges + windowButtons { control.animator().alphaValue = mode == 0 ? 1 : 0 }
-            for control in playback { control.animator().alphaValue = mode == 2 ? 0 : 1 }
+            // Clear the text before the descending artwork reaches it.
+            context.duration = hidden ? 0.19 : 0.25
+            context.timingFunction = CAMediaTimingFunction(name: hidden ? .easeOut : .easeIn)
+            for control in controls + windowButtons { control.animator().alphaValue = alpha }
         }
     }
 
     private func apply(playing: Bool) {
-        DispatchQueue.main.async { [weak self] in self?.activity() }
         transport.isPlaying = playing
         backdrop.isPlaying = playing
         artwork.setPlaying(playing, animated: view.window != nil)
@@ -482,14 +590,47 @@ final class NowPlayingViewController: NSViewController {
 
     // MARK: Layout
 
-    private func layoutPage() {
-        let bounds = root.bounds
-        backdrop.frame = bounds
-        let fullScreen = root.window?.styleMask.contains(.fullScreen) == true
+    private var playerLayout: ImmersivePlayerLayout {
+        ImmersivePlayerLayout(size: root.bounds.size, hasColumn: hasRightColumn, vinyl: turntable != nil)
+    }
+
+    private var artworkView: NSView {
+        if let turntable { return turntable }
+        return artwork
+    }
+
+    private func placeArtwork(in layout: ImmersivePlayerLayout, animated: Bool) {
+        let art = artworkView
+        let target = controlsHidden ? layout.idleArtwork : layout.artwork
+        guard art.frame != target else { return }
+        let layer = art.layer
+        let start = layer?.presentation()?.position.y ?? layer?.position.y
+        layer?.removeAnimation(forKey: "coverSlide")
+        art.frame = target
+        guard animated, let layer, let start else { return }
+        let slide = CABasicAnimation(keyPath: "position.y")
+        slide.fromValue = start
+        slide.toValue = layer.position.y
+        slide.duration = controlsHidden ? 0.42 : 0.32
+        slide.timingFunction = controlsHidden
+            ? CAMediaTimingFunction(controlPoints: 0.56, 0, 0.24, 1)
+            : CAMediaTimingFunction(controlPoints: 0.16, 0.84, 0.26, 1)
+        layer.add(slide, forKey: "coverSlide")
+    }
+
+    func layoutWindowControls() {
+        let fullScreen = (root.window as? MainAppWindow)?.fullScreenForLayout
+            ?? (root.window?.styleMask.contains(.fullScreen) == true)
         // Leave the window's traffic lights accessible when playing in a window.
         windowControls.frame = NSRect(x: fullScreen ? 8 : 100, y: 8, width: 76, height: 36)
         collapseButton.frame = NSRect(x: 4, y: 2, width: 32, height: 32)
         miniButton.frame = NSRect(x: 39, y: 2, width: 32, height: 32)
+    }
+
+    private func layoutPage() {
+        let bounds = root.bounds
+        backdrop.frame = bounds
+        layoutWindowControls()
         let volumeSize = volume.intrinsicContentSize
         volume.frame = NSRect(origin: CGPoint(x: bounds.width - volumeSize.width - 8, y: 8), size: volumeSize)
         let size = columnSwitch.intrinsicContentSize
@@ -501,14 +642,12 @@ final class NowPlayingViewController: NSViewController {
         let side = lyricsOptions.diameter
         lyricsOptionsGlass.frame = NSRect(x: edge - side, y: controlsY - side / 2, width: side, height: side)
 
-        let layout = ImmersivePlayerLayout(size: bounds.size, hasColumn: hasRightColumn, vinyl: turntable != nil)
+        let layout = playerLayout
+        playbackArea = CGRect(x: layout.metadata.minX - 16, y: layout.artwork.maxY,
+                              width: layout.metadata.width + 32, height: layout.transport.maxY + 16 - layout.artwork.maxY)
         backdrop.setLayout(layout, hasColumn: hasRightColumn)
-        if let turntable {
-            turntable.discSize = layout.discSize
-            turntable.frame = layout.artwork
-        } else {
-            artwork.frame = layout.artwork
-        }
+        turntable?.discSize = layout.discSize
+        placeArtwork(in: layout, animated: false)
         let info = layout.metadata
         let buttonY = info.midY - 13
         moreButton.frame = NSRect(x: info.maxX - 26, y: buttonY, width: 26, height: 26)
@@ -541,6 +680,10 @@ final class NowPlayingViewController: NSViewController {
     // MARK: Debug
 
     #if DEBUG
+    var debugIdleTimer: Timer? { idleTimer }
+    var debugCoverHoverTimer: Timer? { coverHoverTimer }
+    var debugWindowControls: NSView { windowControls }
+
     var debugState: String {
         "content=\(rightContent) lyrics[\(lyrics.debugState)] vinyl=\(turntable != nil) title='\(titleLabel.stringValue)' \(titleLabel.frame) text=\(titleLabel.textSize)"
     }
@@ -555,6 +698,7 @@ final class NowPlayingViewController: NSViewController {
 @MainActor
 struct ImmersivePlayerLayout {
     let artwork: CGRect
+    let idleArtwork: CGRect
     let metadata: CGRect
     let scrubber: CGRect
     let transport: CGRect
@@ -583,6 +727,8 @@ struct ImmersivePlayerLayout {
         let x = (center - width / 2).rounded()
         artwork = CGRect(x: (center - art.width / 2).rounded(), y: (midY - art.height / 2).rounded(),
                          width: art.width, height: art.height)
+        idleArtwork = CGRect(x: artwork.minX, y: ((size.height - art.height) / 2).rounded(),
+                             width: art.width, height: art.height)
         metadata = CGRect(x: x, y: (midY + slotHeight / 2).rounded() + infoGap, width: width, height: infoHeight)
         scrubber = CGRect(x: x, y: metadata.maxY + scrubberGap, width: width, height: scrubberHeight)
         transport = CGRect(x: x, y: scrubber.maxY + transportGap, width: width, height: transportHeight)

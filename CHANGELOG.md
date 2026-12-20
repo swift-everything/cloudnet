@@ -7,6 +7,30 @@
 `---` 分隔，随后是完整的**中文**部分（`### 新增` / `### 修复` / `### 改进`）。英文块与中文块
 的条目一一对应、顺序一致。（0.3.19 起采用此双语分块格式；更早的版本沿用旧的中英交替格式。）
 
+## 0.1.1 - 2026-12-20
+
+### Fixed
+
+- Immersive playback now hides the song details and controls together after inactivity. Moving across the lyrics no longer resets the timer.
+- The toolbar hides automatically in full screen. The upper-left buttons return to the correct position when switching window modes.
+- Press Escape or click outside the playlist picker to dismiss it without activating the window underneath.
+
+### Improved
+
+- New installations start immersive playback in artwork-only mode. Hover over the cover or move to the playback controls to reveal them. The cover slides back into place.
+
+---
+
+### 修复
+
+- 沉浸播放中，停止操作控件后，歌名、歌手、专辑信息和播放控件会一起隐藏。鼠标在歌词区移动不会重置计时。
+- 全屏时顶栏自动隐藏，进入和退出全屏时左上角按钮及时归位。
+- 按 Esc 或点击弹窗外的空白处即可关闭「收藏到歌单」，不会误触底下的页面。
+
+### 改进
+
+- 新安装默认使用「纯欣赏」模式。鼠标在封面上稍作停留或移到播放区，控件就会出现，封面平滑回到原位。
+
 ## 0.1.0 - 2026-12-19
 
 ### Added

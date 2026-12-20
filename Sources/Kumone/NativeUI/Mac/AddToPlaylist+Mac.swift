@@ -2,7 +2,8 @@
 // `AddToPlaylistController` (macOS) — the 收藏到歌单 sheet (`AddToPlaylistSheet`):
 // 340pt wide; the account's own playlists (36pt cover, name, 首 count, a
 // spinner on the one being added to), or 还没有创建歌单; a 新建歌单 field with
-// 创建并收藏 at the bottom; a status line for errors. Esc closes it.
+// 创建并收藏 at the bottom; a status line for errors. Esc or a click on the
+// parent window dismisses the picker.
 //
 //     AddToPlaylistController.present(tracks: [track], from: someViewController)
 import AppKit
@@ -18,6 +19,7 @@ final class AddToPlaylistController: NSViewController, NSTableViewDataSource, NS
     private let createButton = NSButton()
     private var playlists: [PlaylistSummary] = []
     private var bag = CancellableBag()
+    private var dismissalMonitor: Any?
 
     /// Presents the sheet on `presenter`'s window (its content controller).
     static func present(tracks: [Track], from presenter: NSViewController) {
@@ -134,6 +136,46 @@ final class AddToPlaylistController: NSViewController, NSTableViewDataSource, NS
             .store(in: &bag)
         reloadPlaylists()
         refresh()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        // The sheet window itself initially owns focus. AppKit also blocks clicks
+        // on its parent before they can reach that window's responder chain.
+        guard dismissalMonitor == nil else { return }
+        dismissalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            nonisolated(unsafe) let event = event
+            let consumed = MainActor.assumeIsolated { self?.handleDismissal(event) == true }
+            return consumed ? nil : event
+        }
+    }
+
+    override func viewWillDisappear() {
+        if let dismissalMonitor { NSEvent.removeMonitor(dismissalMonitor) }
+        dismissalMonitor = nil
+        super.viewWillDisappear()
+    }
+
+    private func handleDismissal(_ event: NSEvent) -> Bool {
+        guard let sheet = view.window, let parent = sheet.sheetParent,
+              parent.attachedSheet === sheet, sheet.attachedSheet == nil,
+              Self.shouldDismiss(for: event, sheet: sheet, parent: parent) else { return false }
+        close()
+        return true
+    }
+
+    static func shouldDismiss(for event: NSEvent, sheet: NSWindow, parent: NSWindow) -> Bool {
+        guard let target = event.window, target === sheet || target === parent else { return false }
+        switch event.type {
+        case .keyDown:
+            return event.keyCode == 53
+                && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+                && (sheet.firstResponder as? NSTextView)?.hasMarkedText() != true
+        case .leftMouseDown:
+            let point = target.convertPoint(toScreen: event.locationInWindow)
+            return parent.frame.contains(point) && !sheet.frame.contains(point)
+        default: return false
+        }
     }
 
     override func viewDidAppear() {

@@ -348,6 +348,8 @@ final class LyricsOptionsButton: NowPlayingCircleButton, NSPopoverDelegate {
 
     private let placement: Placement
     private var popover: NSPopover?
+    var isCardOpen: Bool { popover?.isShown == true }
+    var onCardClose: (() -> Void)?
     private static weak var openButton: LyricsOptionsButton?
 
     /// The main window handles Esc before AppKit dispatches it to its popovers.
@@ -398,6 +400,7 @@ final class LyricsOptionsButton: NowPlayingCircleButton, NSPopoverDelegate {
         if Self.openButton === self { Self.openButton = nil }
         popover = nil
         setHighlighted(isHovering)
+        onCardClose?()
     }
 
     override func viewDidHide() {

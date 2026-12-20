@@ -10,7 +10,7 @@
 
 ## 快速开始
 
-支持 **macOS 15 及以上版本**，兼容 Apple Silicon 和 Intel。[下载 0.1.0 通用版 DMG](https://github.com/swift-everything/cloudnet/releases/download/v0.1.0/cloudnet-0.1.0-macOS-universal-r2.dmg)（约 22 MB，含中英文安装说明）。测试版采用临时签名，未经 Apple 公证。
+支持 **macOS 15 及以上版本**，兼容 Apple Silicon 和 Intel。[下载 0.1.1 通用版 DMG](https://github.com/swift-everything/cloudnet/releases/download/v0.1.1/cloudnet-0.1.1-macOS-universal.dmg)（约 22 MB，含中英文安装说明）。测试版采用临时签名，未经 Apple 公证。
 
 1. **安装**　先退出运行中的 [Kumone](https://github.com/missuo/kumone) 或 cloudnet。打开 DMG，将 **cloudnet** 拖到「应用程序」，再从那里打开。若 Apple 提示无法验证，请看[首次打开说明](#first-open)。原有登录状态、音乐库、播放记录和 `kumone://` 链接均可继续使用。如果下载的是源码，请先[从源码构建](#从源码构建)。
 2. **播放第一首歌**　打开 cloudnet。如果出现「开始之前」，答完两道算术题，点击「开始使用」。点侧栏的「搜索」，输入歌名并播放。需要访问个人歌单时，点「登录账号」，用网易云音乐手机端扫码。
@@ -20,7 +20,7 @@
 
 ### 首次打开时提示「未打开 cloudnet」
 
-如果提示 Apple 无法验证 cloudnet，先点「完成」。仅当你信任下载来源，且 DMG 的 SHA-256 与[发布页](https://github.com/swift-everything/cloudnet/releases/tag/v0.1.0)对应文件一致时，才继续。
+如果提示 Apple 无法验证 cloudnet，先点「完成」。仅当你信任下载来源，且 DMG 的 SHA-256 与[发布页](https://github.com/swift-everything/cloudnet/releases/tag/v0.1.1)对应文件一致时，才继续。
 
 1. 前往「系统设置 → 隐私与安全性」。
 2. 向下滚动到「安全性」，找到 cloudnet，点「仍要打开」，按提示验证身份并确认打开。按钮通常在尝试打开后约一小时内可用。过期后可从「应用程序」再次尝试打开。

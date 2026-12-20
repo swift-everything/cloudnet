@@ -15,10 +15,12 @@ env:
   SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
 
 jobs:
+  # Locally packaged releases do not use the signed distribution pipeline.
   macos:
     # Linked against the macOS 27.2 SDK, so the app gets the current window
     # chrome (traffic lights, toolbar) on macOS 27 (#197). The xcode-27 image
     # defaults to Xcode 27.1; DEVELOPER_DIR picks 27.2 for every step.
+    if: vars.MACOS_SIGN_IDENTITY != '' && vars.SPARKLE_PUBLIC_ED_KEY != ''
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
@@ -157,6 +159,7 @@ jobs:
     # Runs beside the macOS job instead of after it.
     # iPhone Duo inner display needs the iOS 27.1 SDK (Apple docs);
     # GitHub's xcode-27 image defaults to Xcode 27.1.
+    if: vars.MACOS_SIGN_IDENTITY != '' && vars.SPARKLE_PUBLIC_ED_KEY != ''
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v5
