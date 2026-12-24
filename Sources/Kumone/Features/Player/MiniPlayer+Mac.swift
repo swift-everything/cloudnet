@@ -14,18 +14,19 @@ struct MiniPlayerLayout {
 
     func playerHeight(_ width: CGFloat) -> CGFloat { showsArtwork ? width : Self.compactHeight }
 
-    func size(for proposed: NSSize, availableHeight: CGFloat) -> NSSize {
-        let extra = showsDetail ? Self.minimumDetail : 0
-        let limit = showsArtwork ? min(Self.maximumWidth, availableHeight - extra) : Self.maximumWidth
-        let width = max(Self.minimumWidth, min(proposed.width, limit))
-        let top = playerHeight(width)
+    func size(for proposed: NSSize, availableHeight: CGFloat, scale: CGFloat = 1) -> NSSize {
+        let extra = showsDetail ? Self.minimumDetail * scale : 0
+        let maximum = Self.maximumWidth * scale
+        let limit = showsArtwork ? min(maximum, availableHeight - extra) : maximum
+        let width = max(Self.minimumWidth * scale, min(proposed.width, limit))
+        let top = playerHeight(width / scale) * scale
         let height = showsDetail ? max(top + extra, min(proposed.height, availableHeight)) : top
         return NSSize(width: width, height: height)
     }
 
-    func frame(from old: NSRect, detailHeight: CGFloat, in screen: NSRect) -> NSRect {
-        let target = size(for: NSSize(width: old.width, height: playerHeight(old.width) + detailHeight),
-                          availableHeight: screen.height)
+    func frame(from old: NSRect, detailHeight: CGFloat, in screen: NSRect, scale: CGFloat = 1) -> NSRect {
+        let height = (playerHeight(old.width / scale) + detailHeight) * scale
+        let target = size(for: NSSize(width: old.width, height: height), availableHeight: screen.height, scale: scale)
         let x = max(screen.minX, min(old.minX, screen.maxX - target.width))
         let top = min(screen.maxY, max(old.maxY, screen.minY + target.height))
         return NSRect(x: x, y: top - target.height, width: target.width, height: target.height)
@@ -75,7 +76,10 @@ final class MiniPlayerWindow: NSWindowController, NSWindowDelegate {
         panel.level = UserDefaults.standard.object(forKey: "mini.pinned") as? Bool == false ? .normal : .floating
         panel.center()
         super.init(window: panel)
-        panel.contentViewController = page
+        let minimum = MiniPlayerLayout.minimumWidth
+        let scaled = InterfaceScaleController(page, minimum: NSSize(width: minimum,
+                                                                   height: minimum + MiniPlayerLayout.minimumDetail))
+        panel.contentViewController = scaled
         let toolbar = NSToolbar(identifier: "kumone.mini")
         toolbar.delegate = page
         toolbar.displayMode = .iconOnly
@@ -85,7 +89,13 @@ final class MiniPlayerWindow: NSWindowController, NSWindowDelegate {
         // autosaved frame may include a drawer that's currently collapsed.
         panel.setFrameAutosaveName("KumoneMiniArtwork")
         let width = UserDefaults.standard.double(forKey: "mini.width")
-        page.resize(animated: false, width: width > 0 ? width : MiniPlayerLayout.defaultWidth)
+        var initialWidth: CGFloat? = width > 0 ? width : MiniPlayerLayout.defaultWidth
+        scaled.resizePlayer = { [weak page, weak panel] old in
+            guard let panel else { return }
+            page?.resize(animated: false, width: initialWidth ?? panel.frame.width / old)
+            initialWidth = nil
+        }
+        scaled.observe(panel)
         panel.delegate = self
     }
 
@@ -105,7 +115,8 @@ final class MiniPlayerWindow: NSWindowController, NSWindowDelegate {
         if sender.inLiveResize && layout.showsArtwork && !layout.showsDetail && frameSize.width == sender.frame.width {
             proposed.width = frameSize.height
         }
-        return layout.size(for: proposed, availableHeight: sender.screen?.visibleFrame.height ?? 1000)
+        return layout.size(for: proposed, availableHeight: sender.screen?.visibleFrame.height ?? 1000,
+                           scale: sender.interfaceScale)
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -113,7 +124,7 @@ final class MiniPlayerWindow: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame: NSRect) -> NSRect {
-        let size = page.layout.size(for: defaultFrame.size, availableHeight: defaultFrame.height)
+        let size = page.layout.size(for: defaultFrame.size, availableHeight: defaultFrame.height, scale: window.interfaceScale)
         return NSRect(x: min(window.frame.minX, defaultFrame.maxX - size.width), y: defaultFrame.maxY - size.height,
                       width: size.width, height: size.height)
     }
@@ -478,13 +489,15 @@ private final class MiniPlayerController: NSViewController, NSToolbarDelegate {
         guard let window = view.window, let screen = window.screen ?? NSScreen.main else { return }
         let area = screen.visibleFrame
         var frame = window.frame
-        if let width { frame.size.width = width }
-        let target = layout.frame(from: frame, detailHeight: detailHeight, in: area)
-        let minimumWidth = MiniPlayerLayout.minimumWidth
-        window.minSize = NSSize(width: minimumWidth, height: layout.playerHeight(minimumWidth)
-                               + (detail == nil ? 0 : MiniPlayerLayout.minimumDetail))
-        window.maxSize = NSSize(width: MiniPlayerLayout.maximumWidth, height: detail == nil
-                                ? layout.playerHeight(MiniPlayerLayout.maximumWidth) : area.height)
+        let scale = window.interfaceScale
+        if let width { frame.size.width = width * scale }
+        let target = layout.frame(from: frame, detailHeight: detailHeight, in: area, scale: scale)
+        let minimum = MiniPlayerLayout.minimumWidth
+        let maximum = MiniPlayerLayout.maximumWidth
+        let minHeight = layout.playerHeight(minimum) + (detail == nil ? 0 : MiniPlayerLayout.minimumDetail)
+        window.minSize = NSSize(width: minimum * scale, height: minHeight * scale)
+        window.maxSize = NSSize(width: maximum * scale, height: detail == nil
+                                ? layout.playerHeight(maximum) * scale : area.height)
         window.setFrame(target, display: true, animate: animated && !MacMotion.reduceMotion)
         view.needsLayout = true
         syncHover()

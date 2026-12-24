@@ -46,6 +46,8 @@ final class MarqueeTextView: PlatformView {
         super.init(frame: .zero)
         #if os(macOS)
         wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
         #endif
         hostLayer?.addSublayer(scroller)
         scroller.addSublayer(first)
@@ -75,12 +77,19 @@ final class MarqueeTextView: PlatformView {
 
     private var font: PlatformFont { .systemFont(ofSize: fontSize, weight: weight) }
 
-    private var labelColor: CGColor {
+    private func updateLabelColor() {
         #if os(macOS)
-        return NSColor.labelColor.cgColor
+        // Track changes can arrive outside the bar's drawing context. Resolve
+        // the dynamic label color against this view, including inside glass.
+        let color = resolvedCGColor(.labelColor)
         #else
-        return UIColor.label.cgColor
+        let color = UIColor.label.cgColor
         #endif
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        first.foregroundColor = color
+        second.foregroundColor = color
+        CATransaction.commit()
     }
 
     static func textWidth(_ text: String, fontSize: CGFloat, weight: PlatformFont.Weight) -> CGFloat {
@@ -95,8 +104,11 @@ final class MarqueeTextView: PlatformView {
             textLayer.string = text
             textLayer.font = font
             textLayer.fontSize = fontSize
-            textLayer.foregroundColor = labelColor
         }
+        updateLabelColor()
+        #if os(macOS)
+        setAccessibilityValue(text)
+        #endif
     }
 
     #if os(macOS)
@@ -108,14 +120,12 @@ final class MarqueeTextView: PlatformView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        // A CGColor is a snapshot; unlike a dynamic NSColor it won't follow the
-        // appearance on its own.
-        first.foregroundColor = labelColor
-        second.foregroundColor = labelColor
+        updateLabelColor()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateLabelColor()
         let scale = window?.backingScaleFactor ?? 2
         first.contentsScale = scale
         second.contentsScale = scale
@@ -130,8 +140,7 @@ final class MarqueeTextView: PlatformView {
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        first.foregroundColor = labelColor
-        second.foregroundColor = labelColor
+        updateLabelColor()
     }
 
     override func didMoveToWindow() {

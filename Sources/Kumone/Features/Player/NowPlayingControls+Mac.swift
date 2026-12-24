@@ -1,5 +1,6 @@
 #if os(macOS)
 // Controls shared by the immersive player and its column headers.
+import Combine
 import AppKit
 
 extension NSTextField {
@@ -415,6 +416,7 @@ final class LyricsOptionsButton: NowPlayingCircleButton, NSPopoverDelegate {
 }
 
 final class LyricsOptionsViewController: NSViewController {
+    private var bag = CancellableBag()
     private let placement: LyricsOptionsButton.Placement
 
     init(placement: LyricsOptionsButton.Placement = .panel) {
@@ -460,6 +462,18 @@ final class LyricsOptionsViewController: NSViewController {
             preference(String(localized: "控件显示"),
                        values: [(String(localized: "始终显示"), 0), (String(localized: "自动隐藏"), 1), (String(localized: "纯欣赏"), 2)], key: \.idleControls)
             preference(String(localized: "隐藏延迟"), values: [2,3,5,10].map { (String(localized: "\($0) 秒"), $0) }, key: \.idleDelay)
+
+            let coverTitle = String(localized: "沉浸式封面")
+            let coverToggle = FormSwitch(accessibilityLabel: coverTitle) { settings.immersiveCover = $0 }
+            settings.$immersiveCover
+                .sinkDistinctOnMain { [weak coverToggle] in coverToggle?.isOn = $0 }
+                .store(in: &bag)
+            let coverLabel = NSTextField.label(coverTitle, font: .systemFont(ofSize: 13, weight: .semibold))
+            let coverRow = NSStackView(views: [coverLabel, NSView(), coverToggle])
+            coverRow.alignment = .centerY
+            stack.addArrangedSubview(coverRow)
+            coverRow.widthAnchor.constraint(equalTo: size.widthAnchor, constant: -10).isActive = true
+
             let divider = NSBox()
             divider.boxType = .separator
             stack.addArrangedSubview(divider)
@@ -950,7 +964,7 @@ private final class LinkControl: PressableControl {
 
     override func layout() {
         super.layout()
-        let height = ceil(label.intrinsicContentSize.height)
+        let height = label.textSize.height
         label.frame = NSRect(x: 0, y: (bounds.height - height) / 2, width: bounds.width, height: height)
     }
 }

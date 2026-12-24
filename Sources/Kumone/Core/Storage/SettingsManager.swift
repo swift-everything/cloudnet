@@ -256,6 +256,8 @@ final class SettingsManager: ObservableObject {
         static let outputDevice = "settings.outputDeviceUID"
         static let albumGradient = "settings.albumCoverGradient"
         static let immersiveLyricsCentered = "settings.immersiveLyricsCentered"
+        static let interfaceScale = "mac.interfaceScale"
+        static let immersiveCover = "mac.immersiveCover"
         static let immersiveBackground = "settings.immersiveBackground"
         static let sidebarStyle = "settings.macSidebarStyle"
         static let hiddenSidebarItems = "settings.macHiddenSidebarItems"
@@ -569,6 +571,12 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(immersiveLyricsCentered, forKey: Keys.immersiveLyricsCentered) }
     }
 
+    @Published var interfaceScale: MacInterfaceScale {
+        didSet { UserDefaults.standard.set(interfaceScale.rawValue, forKey: Keys.interfaceScale) }
+    }
+    @Published var immersiveCover: Bool {
+        didSet { UserDefaults.standard.set(immersiveCover, forKey: Keys.immersiveCover) }
+    }
     @Published var immersiveBackground: ImmersiveBackground {
         didSet { UserDefaults.standard.set(immersiveBackground.overrides, forKey: Keys.immersiveBackground) }
     }
@@ -766,6 +774,8 @@ final class SettingsManager: ObservableObject {
         idleDelay = [2, 3, 5, 10].contains(idle) ? idle : 3
         listeningLog = defaults.flag("mac.listeningLog", default: true)
         immersiveLyricsCentered = defaults.flag(Keys.immersiveLyricsCentered, default: true)
+        interfaceScale = MacInterfaceScale(rawValue: defaults.integer(forKey: Keys.interfaceScale)) ?? .automatic
+        immersiveCover = defaults.flag(Keys.immersiveCover, default: true)
         immersiveBackground = ImmersiveBackground(
             defaults.dictionary(forKey: Keys.immersiveBackground) as? [String: Int] ?? [:])
         macSidebarStyle = defaults.string(forKey: Keys.sidebarStyle)

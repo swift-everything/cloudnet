@@ -7,6 +7,34 @@
 `---` 分隔，随后是完整的**中文**部分（`### 新增` / `### 修复` / `### 改进`）。英文块与中文块
 的条目一一对应、顺序一致。（0.3.19 起采用此双语分块格式；更早的版本沿用旧的中英交替格式。）
 
+## 0.1.2 - 2026-12-24
+
+### Added
+
+- Interface scaling follows the display by default. Choose a scale from 90% to 200% in Settings → Appearance.
+- Immersive artwork blends the cover into the playback background. Turn it off in Settings → Appearance or in the player.
+
+### Fixed
+
+- Clicks in empty areas of the immersive player no longer reach the library or trigger hidden controls.
+- Opening comment replies hides the main thread. Going back restores the previous scroll position.
+- A single click focuses playlist search. Typing filters the list without losing focus.
+- Song titles, including scrolling titles, stay readable when switching tracks or changing between light and dark mode.
+
+---
+
+### 新增
+
+- 界面默认根据显示器自动缩放，也可以在「设置 → 外观 → 界面缩放」中手动选择 90% 至 200%。
+- 沉浸式封面将专辑封面边缘融入播放背景。可在「设置 → 外观」或沉浸播放设置中关闭。
+
+### 修复
+
+- 点击沉浸播放页的空白区域时，不再误触底层页面或已隐藏的控件。
+- 展开评论回复时隐藏原列表，避免文字重叠。返回时保留原来的滚动位置。
+- 单击歌单搜索框即可输入，筛选歌曲时光标留在搜索框内。
+- 修复切歌或切换深浅色外观后播放栏歌名看不清的问题，滚动显示的长歌名也会同步更新颜色。
+
 ## 0.1.1 - 2026-12-20
 
 ### Fixed

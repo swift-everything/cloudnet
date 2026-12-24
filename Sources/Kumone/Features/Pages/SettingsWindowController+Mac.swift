@@ -12,11 +12,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     init() {
         let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: Self.contentSize),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-        window.contentViewController = navigation
+        let scaled = InterfaceScaleController(navigation, minimum: NSSize(width: 505, height: 410),
+                                              preferred: Self.contentSize)
+        window.contentViewController = scaled
         window.title = String(localized: "设置")
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.contentMinSize = NSSize(width: 505, height: 410)
         window.toolbarStyle = .preference
         window.center()
         super.init(window: window)
@@ -28,6 +29,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let top = window.frame.maxY
         window.setContentSize(Self.contentSize)
         window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+        scaled.observe(window)
     }
 
     @available(*, unavailable)

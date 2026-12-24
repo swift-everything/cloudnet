@@ -310,7 +310,7 @@ final class SearchViewController: NSViewController, NSCollectionViewDelegate, St
     }
 
     private func layoutSearchHeader() {
-        let band = view.window.map { max(0, $0.frame.height - $0.contentLayoutRect.height) } ?? 40
+        let band = view.window?.pageTitleBarHeight ?? 40
         let scroll = activeScroll
         let offset = max(0, scroll.contentView.bounds.minY + scroll.contentInsets.top)
         let width = view.bounds.width
@@ -974,7 +974,7 @@ private final class ChipControl: PressableControl {
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
-        let height = ceil(label.intrinsicContentSize.height)
+        let height = label.textSize.height
         label.frame = NSRect(x: 8, y: ((bounds.height - height) / 2).rounded(), width: max(0, bounds.width - 16),
                              height: height)
     }
@@ -1068,7 +1068,7 @@ private final class HotSearchItemView: NSCollectionViewItem {
         super.viewDidLayout()
         // Without a detail line the term sits in the middle.
         if let top = control.constraints.first(where: { $0.firstItem === wordLabel && $0.firstAttribute == .top }) {
-            top.constant = detailLabel.isHidden ? (Self.height - wordLabel.intrinsicContentSize.height) / 2 : 5
+            top.constant = detailLabel.isHidden ? (Self.height - wordLabel.textSize.height) / 2 : 5
         }
     }
 }

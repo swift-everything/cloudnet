@@ -113,6 +113,9 @@ final class SettingsViewController: NSViewController {
 
     private func buildAppearance() {
         let section = FormSection(String(localized: "外观"))
+        section.add(pickerRow(String(localized: "界面缩放"),
+                              options: MacInterfaceScale.allCases.map { ($0.title, $0) },
+                              \.interfaceScale, \.$interfaceScale))
         section.add(pickerRow(String(localized: "歌曲列表密度"),
                               options: [(String(localized: "紧凑"), -1), (String(localized: "标准"), 0), (String(localized: "宽松"), 1)],
                               \.listDensity, \.$listDensity))
@@ -146,6 +149,7 @@ final class SettingsViewController: NSViewController {
                                         (NowPlayingMode.classic.displayName, NowPlayingMode.classic)],
                               \.nowPlayingMode, \.$nowPlayingMode,
                               map: { $0 == .vinyl ? .vinyl : .classic }))
+        section.add(toggleRow(String(localized: "沉浸式封面"), \.immersiveCover, \.$immersiveCover))
         section.add(toggleRow(String(localized: "点击封面打开专辑"), \.openAlbumOnArtworkClick, \.$openAlbumOnArtworkClick))
         section.add(toggleRow(String(localized: "显示歌词翻译"), \.showLyricsTranslation, \.$showLyricsTranslation))
         section.add(toggleRow(String(localized: "逐字歌词（卡拉OK）"), \.verbatimLyrics, \.$verbatimLyrics))

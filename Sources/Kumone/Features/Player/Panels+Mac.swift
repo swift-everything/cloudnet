@@ -43,7 +43,7 @@ final class PanelEmptyStateView: FlippedView {
         super.layout()
         let iconHeight = icon.image?.size.height ?? 40
         let titleHeight = title.textSize.height
-        let subtitleHeight = subtitle.map { ceil($0.intrinsicContentSize.height) } ?? 0
+        let subtitleHeight = subtitle?.textSize.height ?? 0
         let total = iconHeight + 12 + titleHeight + (subtitle == nil ? 0 : 12 + subtitleHeight)
         var y = ((bounds.height - total) / 2).rounded()
         icon.frame = NSRect(x: 0, y: y, width: bounds.width, height: iconHeight)

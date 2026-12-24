@@ -791,6 +791,7 @@
 "歌词对齐" = "Alignment";
 "左对齐" = "Left";
 "居中" = "Center";
+"沉浸式封面" = "Immersive Artwork";
 "播放背景" = "Background";
 "封面柔光" = "Cover glow";
 "流动速度" = "Drift speed";
@@ -995,6 +996,8 @@
 "日" = "Day";
 "最佳匹配" = "Top Result";
 "月" = "Month";
+"界面缩放" = "Interface Scale";
+"自动（按显示器）" = "Automatic (by display)";
 "歌曲列表密度" = "Song List Density";
 "此期间暂无本机听歌记录。" = "No listening history on this Mac for this period.";
 "清空本机统计…" = "Clear Local Stats…";

@@ -811,7 +811,15 @@ private final class TrackTableView: NSTableView, HoverSyncing {
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
         // Controls in rows (heart, download) take clicks without the table
         // stealing first responder from a header field mid-typing.
-        responder is PressableControl ? true : super.validateProposedFirstResponder(responder, for: event)
+        if responder is PressableControl { return true }
+        // The header isn't a selectable track. Allow its field, field editor
+        // and clear button to take the first click even when a song is selected.
+        var view = responder as? NSView
+        while let current = view, current !== self {
+            if current is CapsuleSearchField { return true }
+            view = current.superview
+        }
+        return super.validateProposedFirstResponder(responder, for: event)
     }
 }
 

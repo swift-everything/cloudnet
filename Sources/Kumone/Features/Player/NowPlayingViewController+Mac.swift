@@ -16,6 +16,7 @@ final class NowPlayingViewController: NSViewController {
 
     // Left column
     private let artwork = NowPlayingArtworkView()
+    private var immersiveCover = false
     private var turntable: TurntableView?
     private let titleLabel = NSTextField.label(font: .systemFont(ofSize: 17, weight: .semibold), color: .white)
     private let vipBadge = BadgeLabel(.vip)
@@ -209,10 +210,16 @@ final class NowPlayingViewController: NSViewController {
                 DispatchQueue.main.async { self?.updateArtworkAction() }
             }
             .store(in: &bag)
+        settings.$immersiveCover
+            .sinkDistinctOnMain { [weak self] enabled in
+                self?.immersiveCover = enabled
+                self?.root.needsLayout = true
+            }.store(in: &bag)
         let artworkStore = NowPlayingArtworkStore.shared
         artworkStore.$artwork
             .sinkOnMain { [weak self] image in
                 self?.artwork.setImage(image, animated: true)
+                self?.root.needsLayout = true
                 self?.turntable?.artwork = image
             }
             .store(in: &bag)
@@ -275,9 +282,13 @@ final class NowPlayingViewController: NSViewController {
         return root.convert(frame.insetBy(dx: inset, dy: inset), to: plane)
     }
 
+    var coverBleed: ImmersiveCover? { turntable == nil ? artwork.bleed : nil }
+
     func prepareCover(_ image: NSImage) {
         artwork.setImage(image, animated: false)
         artwork.finishReveal()
+        placeArtwork(in: playerLayout, animated: false)
+        artwork.layoutSubtreeIfNeeded()
     }
 
     func beginIdle() {
@@ -303,6 +314,19 @@ final class NowPlayingViewController: NSViewController {
         for button in windowButtons { button.alphaValue = 1 }
     }
 
+    /// AppKit can still hit a button (or one of its children) at zero alpha.
+    /// Keep visible lyrics, comments, queue rows and artwork interactive.
+    func blocksInteraction(with hit: NSView) -> Bool {
+        if hit === root { return controlsHidden }
+        var group = hit
+        while let parent = group.superview, parent !== root { group = parent }
+        if group === artworkView {
+            return group.alphaValue == 0 || group.layer?.animation(forKey: "coverSlide") != nil
+        }
+        guard controls.contains(where: { $0 === group }) else { return false }
+        return controlsHidden || (group.layer?.presentation()?.opacity ?? Float(group.alphaValue)) < 0.1
+    }
+
     func handleActivity(_ event: NSEvent) {
         guard idleActive, settings.idleControls != 0 else { return }
         switch event.type {
@@ -318,7 +342,7 @@ final class NowPlayingViewController: NSViewController {
             if event.type == .mouseMoved, point == lastPointer { return }
             lastPointer = point
             let local = root.convert(point, from: nil)
-            let overArtwork = artworkView.frame.contains(local)
+            let overArtwork = turntable?.frame.contains(local) ?? artwork.interactionFrame.contains(local)
             if event.type == .mouseMoved, overArtwork, controlsHidden {
                 // A quick pass across the cover on the way to the lyrics stays quiet.
                 if coverHoverTimer == nil {
@@ -521,7 +545,6 @@ final class NowPlayingViewController: NSViewController {
         }
         let content = rightContent
         columnSwitch.update(selection: columnPage, comments: commentsTrack != nil, queue: !transport.isFM)
-        sortButton.isHidden = content != .comments
 
         if content == .queue, queueHost == nil {
             let host = QueuePanelViewController(style: .embedded)
@@ -538,6 +561,10 @@ final class NowPlayingViewController: NSViewController {
             if commentsHost == nil || commentsTrackID != track.id {
                 removeComments()
                 let host = SongCommentsViewController(track: track, style: .embedded)
+                sortButton.isHidden = false
+                host.onRepliesVisibilityChange = { [weak self] showing in
+                    self?.sortButton.isHidden = showing
+                }
                 host.view.setAccessibilityIdentifier("regularNowPlayingComments")
                 addChild(host)
                 rightColumn.addSubview(host.view, positioned: .below, relativeTo: sortButton)
@@ -571,6 +598,7 @@ final class NowPlayingViewController: NSViewController {
 
     private func removeComments() {
         guard let host = commentsHost else { return }
+        sortButton.isHidden = true
         host.view.removeFromSuperview()
         host.removeFromParent()
         commentsHost = nil
@@ -601,7 +629,12 @@ final class NowPlayingViewController: NSViewController {
 
     private func placeArtwork(in layout: ImmersivePlayerLayout, animated: Bool) {
         let art = artworkView
-        let target = controlsHidden ? layout.idleArtwork : layout.artwork
+        let slot = controlsHidden ? layout.idleArtwork : layout.artwork
+        artwork.interactionFrame = slot
+        let expanded = immersiveCover && artwork.hasImage && turntable == nil && !root.bounds.isEmpty
+        artwork.bleed = expanded ? ImmersiveCover(layout: layout, size: root.bounds.size,
+                                                hasColumn: hasRightColumn, controlsHidden: controlsHidden) : nil
+        let target = artwork.bleed?.frame ?? slot
         guard art.frame != target else { return }
         let layer = art.layer
         let start = layer?.presentation()?.position.y ?? layer?.position.y
@@ -759,6 +792,10 @@ private final class NowPlayingRootView: FlippedView {
         super.layout()
         onLayout?()
     }
+
+    // End blank-space clicks here instead of forwarding to the window.
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
 
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
@@ -947,11 +984,24 @@ final class NowPlayingBackdropView: NSView {
 /// The artwork recedes on pause and springs back when playback starts.
 private final class NowPlayingArtworkView: PressableControl {
     private let pausedScale: CGFloat = 0.96
-    var currentScale: CGFloat { isPlaying ? 1 : pausedScale }
+    var currentScale: CGFloat { isPlaying || bleed != nil ? 1 : pausedScale }
+    var hasImage: Bool { image != nil }
+    var interactionFrame: CGRect = .zero
+    var bleed: ImmersiveCover? {
+        didSet {
+            guard bleed != oldValue else { return }
+            needsLayout = true
+            if (bleed == nil) != (oldValue == nil) {
+                stage.layer?.removeAnimation(forKey: "breath")
+                layer?.removeAnimation(forKey: "coverSlide")
+            }
+        }
+    }
     var isClickable = false { didSet { setAccessibilityElement(isClickable) } }
 
     private let stage = NSView()
     private let clip = CALayer()
+    private var appliedBleed: ImmersiveCover?
     private let imageLayer = CALayer()
     private let glyph = NSImageView()
     private var isPlaying = true
@@ -983,7 +1033,7 @@ private final class NowPlayingArtworkView: PressableControl {
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isClickable ? super.hitTest(point) : nil
+        isClickable && interactionFrame.contains(point) ? super.hitTest(point) : nil
     }
 
     override func layout() {
@@ -993,10 +1043,28 @@ private final class NowPlayingArtworkView: PressableControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         clip.frame = stage.bounds
+        clip.cornerRadius = bleed == nil ? 10 : 0
+        clip.backgroundColor = bleed == nil ? NSColor.white.withAlphaComponent(0.06).cgColor : nil
+        if appliedBleed != bleed {
+            let mask = bleed?.mask()
+            if let previous = clip.mask, let mask, previous.bounds == mask.bounds, !MacMotion.reduceMotion {
+                let change = CABasicAnimation(keyPath: "locations")
+                change.fromValue = (previous.mask?.presentation() as? CAGradientLayer)?.locations
+                    ?? (previous.mask as? CAGradientLayer)?.locations
+                change.toValue = (mask.mask as? CAGradientLayer)?.locations
+                change.duration = 0.32
+                change.timingFunction = MacMotion.standard.timing
+                mask.mask?.add(change, forKey: "controlShade")
+            }
+            clip.mask = mask
+            appliedBleed = bleed
+        }
         imageLayer.frame = clip.bounds
-        stage.layer?.shadowPath = CGPath(roundedRect: stage.bounds, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        stage.layer?.shadowOpacity = bleed == nil ? 0.24 : 0
+        stage.layer?.shadowPath = bleed == nil
+            ? CGPath(roundedRect: stage.bounds, cornerWidth: 10, cornerHeight: 10, transform: nil) : nil
         imageLayer.contentsScale = window?.backingScaleFactor ?? 2
-        stage.layer?.transform = transform(isPlaying ? 1 : pausedScale)
+        stage.layer?.transform = transform(currentScale)
         CATransaction.commit()
     }
 
@@ -1032,7 +1100,8 @@ private final class NowPlayingArtworkView: PressableControl {
         guard playing != isPlaying else { return }
         isPlaying = playing
         guard let layer = stage.layer, !stage.bounds.isEmpty else { return }
-        let target = transform(playing ? 1 : pausedScale)
+        guard bleed == nil else { return }
+        let target = transform(currentScale)
         let from = layer.presentation()?.transform ?? layer.transform
         CATransaction.begin()
         CATransaction.setDisableActions(true)

@@ -364,7 +364,9 @@ final class TrackRowView: NSTableCellView {
     }
 
     private func centered(_ label: NSTextField, in rect: NSRect) -> NSRect {
-        let height = ceil(label.intrinsicContentSize.height)
+        // Fractional zoom can make intrinsic height alternate by a pixel as
+        // the frame moves. Measure the line independently of that frame.
+        let height = label.textSize.height
         return NSRect(x: rect.minX, y: (rect.midY - height / 2).rounded(), width: rect.width, height: height)
     }
 }

@@ -54,7 +54,7 @@ final class SearchSuggestionsController {
         panel.animationBehavior = .utilityWindow
         let glass = GlassBackgroundView(shape: .rounded(12))
         glass.contentView.addPinned(listView)
-        panel.contentView = glass
+        panel.contentView = InterfaceScaleView(content: glass)
         listView.onPick = { [weak self] index in self?.pick(index) }
         listView.onHover = { [weak self] index in self?.highlighted = index }
 
@@ -228,14 +228,7 @@ final class SearchSuggestionsController {
 
     private func show() {
         guard let field, let window = field.window else { return }
-        let height = min(listView.contentHeight + 12, maxHeight(in: window))
-        let capsule = field.convert(field.capsuleFrame, to: nil)
-        let onScreen = window.convertToScreen(capsule)
-        let maxX = (window.screen?.visibleFrame.maxX ?? window.frame.maxX) - Self.width - 8
-        let x = min(onScreen.minX, maxX)
-        let frame = NSRect(x: x, y: onScreen.minY - 6 - height,
-                           width: Self.width, height: height)
-        panel.setFrame(frame, display: true)
+        placePanel(below: field, in: window)
         if panel.parent == nil {
             window.addChildWindow(panel, ordered: .above)
             observe(window)
@@ -243,10 +236,16 @@ final class SearchSuggestionsController {
         if !panel.isVisible { panel.orderFront(nil) }
     }
 
-    private func maxHeight(in window: NSWindow) -> CGFloat {
+    private func placePanel(below field: CapsuleSearchField, in window: NSWindow) {
+        let scale = window.interfaceScale
         let visible = window.screen?.visibleFrame ?? window.frame
-        let fieldBottom = field.map { window.convertToScreen($0.convert($0.capsuleFrame, to: nil)).minY } ?? visible.maxY
-        return max(120, min(520, fieldBottom - visible.minY - 16))
+        let anchor = window.convertToScreen(field.convert(field.capsuleFrame, to: nil))
+        let width = Self.width * scale
+        let limit = max(120 * scale, min(520 * scale, anchor.minY - visible.minY - 16))
+        let height = min((listView.contentHeight + 12) * scale, limit)
+        let x = max(visible.minX + 8, min(anchor.minX, visible.maxX - width - 8))
+        (panel.contentView as? InterfaceScaleView)?.factor = scale
+        panel.setFrame(NSRect(x: x, y: anchor.minY - 6 - height, width: width, height: height), display: true)
     }
 
     private func hide() {
@@ -285,11 +284,7 @@ final class SearchSuggestionsController {
     /// Shows the list even though the field is not focused (snapshots).
     func debugShow() {
         guard !entries.isEmpty, let field, let window = field.window else { return }
-        let height = min(listView.contentHeight + 12, maxHeight(in: window))
-        let capsule = window.convertToScreen(field.convert(field.capsuleFrame, to: nil))
-        let maxX = (window.screen?.visibleFrame.maxX ?? window.frame.maxX) - Self.width - 8
-        panel.setFrame(NSRect(x: min(capsule.minX, maxX), y: capsule.minY - 6 - height, width: Self.width,
-                              height: height), display: true)
+        placePanel(below: field, in: window)
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
     }

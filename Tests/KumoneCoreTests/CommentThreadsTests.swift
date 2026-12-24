@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import Foundation
 import Testing
 @testable import KumoneCore
@@ -58,6 +61,45 @@ struct CommentThreadsTests {
     }
 
     // MARK: - Floor
+
+    #if os(macOS)
+    @Test(arguments: [SongCommentsViewController.Style.embedded, .sheet])
+    func replyPageReplacesCommentsAndKeepsTheirScrollPosition(style: SongCommentsViewController.Style) async throws {
+        let track = Track(id: 186016, name: "Song", artists: [], album: AlbumRef(id: 1, name: "Album", picUrl: nil),
+                          durationMS: 180_000)
+        let rows = (0..<30).map { #"{"commentId":\#(4956438 + $0),"content":"Comment \#($0)","replyCount":14}"# }
+        let hot = #"{"code":200,"data":{"comments":[\#(rows.joined(separator: ","))],"hasMore":false,"totalCount":30}}"#
+        let replies = try APIFixture.string("comment-floor")
+        let stub = APIStub { request in (200, request.path.hasSuffix("/comments") ? hot : replies) }
+        let content = SongCommentsContent(track: track, client: stub.client())
+        await content.loadFirstPage()
+        let parent = try #require(content.hot.first)
+        let host = SongCommentsViewController(track: track, style: style, content: content)
+        host.view.frame = NSRect(x: 0, y: 0, width: 520, height: 540)
+        host.view.layoutSubtreeIfNeeded()
+        func lists(in view: NSView) -> [CommentListView] {
+            if let list = view as? CommentListView { return [list] }
+            return view.subviews.flatMap { lists(in: $0) }
+        }
+        let main = try #require(lists(in: host.view).first)
+        let scroll = try #require(main.subviews.compactMap { $0 as? NSScrollView }.first)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        let offset = scroll.contentView.bounds.minY
+        #expect(offset > 0)
+        for _ in 0..<2 {
+            host.commentList(main, openReplies: parent)
+            host.view.layoutSubtreeIfNeeded()
+            let floor = try #require(host.children.first as? CommentFloorViewController)
+            #expect(main.isHiddenOrHasHiddenAncestor)
+            #expect(lists(in: host.view).filter { !$0.isHiddenOrHasHiddenAncestor }.count == 1)
+            #expect(!floor.view.isHiddenOrHasHiddenAncestor)
+            host.cancelOperation(nil)
+            #expect(host.children.isEmpty)
+            #expect(!main.isHiddenOrHasHiddenAncestor)
+            #expect(scroll.contentView.bounds.minY == offset)
+        }
+    }
+    #endif
 
     @Test func decodesAFloor() throws {
         let page = try APIFixture.decode(CommentFloorPage.self, "comment-floor")

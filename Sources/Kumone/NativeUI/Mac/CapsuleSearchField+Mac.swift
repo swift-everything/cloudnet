@@ -1,10 +1,10 @@
 #if os(macOS)
-// The main search page and the local queue filter share one editor.
+// The search page, queue and song lists share one AppKit editor.
 import AppKit
 import Combine
 
 final class CapsuleSearchField: NSView, NSTextFieldDelegate {
-    enum Style { case page, queue }
+    enum Style { case page, queue, list }
 
     var onSubmit: ((String) -> Void)?
     /// Invoked when the user explicitly clicks the clear (×) button.
@@ -45,49 +45,61 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
     private var isFocused = false
     private let preferredWidth: CGFloat
     private let style: Style
-    private var preferredHeight: CGFloat { style == .queue ? 30 : 36 }
+    private var preferredHeight: CGFloat { style == .page ? 36 : (style == .list ? 32 : 30) }
     private var firstResponderObservation: NSKeyValueObservation?
     private var bag = CancellableBag()
 
+    convenience init(listPlaceholder: String) {
+        self.init(width: 180, style: .list)
+        field.placeholderString = listPlaceholder
+        field.setAccessibilityLabel(listPlaceholder)
+        field.usesSingleLineMode = true
+        field.backgroundColor = .clear
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fixedSize(preferredWidth, preferredHeight)
+    }
+
     init(width: CGFloat = 300, style: Style = .page) {
         self.style = style
-        let isQueue = style == .queue
+        let local = style != .page
         preferredWidth = width
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = false
         surface.wantsLayer = true
-        surface.layer?.cornerCurve = isQueue ? .circular : .continuous
-        surface.layer?.cornerRadius = isQueue ? preferredHeight / 2 : 10
+        surface.layer?.cornerCurve = local ? .circular : .continuous
+        surface.layer?.cornerRadius = local ? preferredHeight / 2 : 10
 
         surface.translatesAutoresizingMaskIntoConstraints = false
         addSubview(surface)
 
-        focusRingLayer.cornerCurve = isQueue ? .circular : .continuous
-        focusRingLayer.borderWidth = isQueue ? 1 : 1.25
+        focusRingLayer.cornerCurve = local ? .circular : .continuous
+        focusRingLayer.borderWidth = local ? 1 : 1.25
         focusRingLayer.opacity = 0
         layer?.addSublayer(focusRingLayer)
 
-        searchIcon.image = NSImage.symbol("magnifyingglass", pointSize: isQueue ? 12.5 : 14.5, weight: .medium)
+        searchIcon.image = NSImage.symbol("magnifyingglass", pointSize: local ? 12.5 : 14.5, weight: .medium)
         searchIcon.contentTintColor = .secondaryLabelColor
         searchIcon.imageScaling = .scaleNone
         searchIcon.translatesAutoresizingMaskIntoConstraints = false
 
+        field.isEditable = true
+        field.isSelectable = true
         field.isBezeled = false
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: isQueue ? 13 : 13.5)
+        field.font = .systemFont(ofSize: local ? 13 : 13.5)
         field.textColor = .labelColor
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         field.lineBreakMode = .byTruncatingTail
-        field.placeholderString = isQueue ? String(localized: "搜索播放队列") : String(localized: "搜索音乐、歌手、专辑")
+        field.placeholderString = style == .queue ? String(localized: "搜索播放队列") : String(localized: "搜索音乐、歌手、专辑")
         field.delegate = self
         field.translatesAutoresizingMaskIntoConstraints = false
         field.onFocusChange = { [weak self] focused in self?.setFocused(focused) }
-        field.setAccessibilityLabel(isQueue ? field.placeholderString : String(localized: "搜索"))
-        if isQueue { field.setAccessibilitySubrole(.searchField) }
+        field.setAccessibilityLabel(local ? field.placeholderString : String(localized: "搜索"))
+        if local { field.setAccessibilitySubrole(.searchField) }
 
         clearButton.bezelStyle = .inline
         clearButton.isBordered = false
@@ -108,20 +120,21 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
             surface.trailingAnchor.constraint(equalTo: trailingAnchor),
             surface.topAnchor.constraint(equalTo: topAnchor),
             surface.bottomAnchor.constraint(equalTo: bottomAnchor),
-            searchIcon.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: isQueue ? 10 : 13),
+            searchIcon.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: local ? 10 : 13),
             searchIcon.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
-            searchIcon.widthAnchor.constraint(equalToConstant: isQueue ? 15 : 17),
-            field.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: isQueue ? 4 : 6),
+            searchIcon.widthAnchor.constraint(equalToConstant: local ? 15 : 17),
+            field.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: local ? 4 : 6),
             fieldTrailingConstraint,
             field.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
-            clearButton.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: isQueue ? -6 : -10),
+            clearButton.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: local ? -6 : -10),
             clearButton.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
             clearButton.widthAnchor.constraint(equalToConstant: 18),
             clearButton.heightAnchor.constraint(equalToConstant: 18),
         ])
         updateFocusRing(animated: false)
 
-        if isQueue {
+        if style == .list { return }
+        if local {
             let hint = NSColor.dynamic(light: .black.withAlphaComponent(0.57), dark: .white.withAlphaComponent(0.74))
             searchIcon.contentTintColor = hint
             clearButton.contentTintColor = hint
@@ -172,6 +185,20 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
         }
     }
 
+    // Let the whole capsule start editing while keeping native selection and clear.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard style == .list, !hit.isDescendant(of: clearButton) else { return hit }
+        if hasFocus && hit.isDescendant(of: field) { return hit }
+        return self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        style == .list || super.acceptsFirstMouse(for: event)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(field)
     }
@@ -181,7 +208,15 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
         CATransaction.setAnimationDuration(animated && !MacMotion.reduceMotion ? MacMotion.quick.duration : 0)
         CATransaction.setDisableActions(!animated)
         let dark = effectiveAppearance.isDark
-        if style == .queue {
+        if style == .list {
+            let fill = dark ? NSColor.white.withAlphaComponent(isFocused ? 0.16 : 0.10)
+                            : NSColor.white.withAlphaComponent(isFocused ? 0.84 : 0.55)
+            surface.layer?.backgroundColor = resolvedCGColor(fill)
+            surface.layer?.borderWidth = 0.75
+            surface.layer?.borderColor = resolvedCGColor(.contrast(dark ? 0.14 : 0.12))
+            focusRingLayer.borderColor = resolvedCGColor(NativeTheme.accent.withAlphaComponent(0.65))
+            searchIcon.contentTintColor = isFocused ? NativeTheme.accent : .secondaryLabelColor
+        } else if style == .queue {
             let darkFill: CGFloat = isFocused ? 0.17 : 0.115
             surface.layer?.backgroundColor = resolvedCGColor(.contrast(dark ? darkFill : 0.06))
             surface.layer?.borderWidth = 0.5
@@ -222,6 +257,10 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
     }
 
     private func setFocused(_ focused: Bool) {
+        // AppKit can give the shared table editor an opaque text background.
+        if focused, style == .list {
+            field.currentEditor()?.drawsBackground = false
+        }
         guard focused != isFocused else { return }
         isFocused = focused
         updateFocusRing(animated: true)
@@ -238,7 +277,10 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
 
     func controlTextDidChange(_ obj: Notification) {
         updateClearVisibility()
-        let current = field.stringValue
+        let editor = field.currentEditor() as? NSTextView
+        // Reloading a table while the input method owns the editor breaks composition.
+        if style == .list, editor?.hasMarkedText() == true { return }
+        let current = editor?.string ?? field.stringValue
         onTextChange?(current)
         if current.isEmpty {
             onClear?()
@@ -247,7 +289,7 @@ final class CapsuleSearchField: NSView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if let commandHandler, commandHandler(selector) { return true }
-        if style == .queue, selector == #selector(NSResponder.cancelOperation(_:)) {
+        if style != .page, selector == #selector(NSResponder.cancelOperation(_:)) {
             if field.stringValue.isEmpty { resignFocus() } else { clearText() }
             return true
         }

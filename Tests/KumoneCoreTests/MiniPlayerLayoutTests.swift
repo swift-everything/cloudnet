@@ -34,6 +34,17 @@ struct MiniPlayerLayoutTests {
         #expect(short.height - short.width == MiniPlayerLayout.minimumDetail)
     }
 
+    @Test func scaleKeepsArtworkSquareAndDrawerInsideScreen() {
+        let open = MiniPlayerLayout(showsArtwork: true, showsDetail: true)
+        let closed = MiniPlayerLayout(showsArtwork: true, showsDetail: false)
+        let scaled = NSRect(x: 100, y: 80, width: 480, height: 480)
+        let frame = open.frame(from: scaled, detailHeight: 310, in: area, scale: 1.5)
+        #expect(area.contains(frame))
+        #expect(frame.height == area.height)
+        #expect(frame.height - frame.width >= 1.5 * MiniPlayerLayout.minimumDetail)
+        #expect(closed.frame(from: frame, detailHeight: 0, in: area, scale: 1.5).size == scaled.size)
+    }
+
     @Test func compactModeAlsoAllowsResizingThePage() {
         let compact = MiniPlayerLayout(showsArtwork: false, showsDetail: true)
         let closed = MiniPlayerLayout(showsArtwork: false, showsDetail: false)

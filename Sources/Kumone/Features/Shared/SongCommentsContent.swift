@@ -78,6 +78,10 @@ final class SongCommentsContent: ObservableObject {
 
     var isEmpty: Bool { hot.isEmpty && latest.isEmpty }
 
+    func replies(to parent: SongComment) -> CommentFloorContent {
+        CommentFloorContent(threadID: threadID, parent: parent, client: client)
+    }
+
     /// Shows the comments in another order, from its first page.
     func setSort(_ newSort: Sort) async {
         guard newSort != sort else { return }

@@ -166,7 +166,7 @@ final class MainShellViewController: NSViewController {
 
     private var bandHeight: CGFloat {
         guard let window = view.window else { return 52 }
-        return max(0, window.frame.height - window.contentLayoutRect.height)
+        return window.pageTitleBarHeight
     }
 
     private var sidebarWidth: CGFloat {
@@ -275,8 +275,8 @@ final class MainShellViewController: NSViewController {
 
     private func updateBandTitleInset() {
         let columnX = pageColumn.frame.minX
-        let wanted = max(columnX + SidebarMetrics.navigationInset,
-                         toggleTrailingEdge + SidebarMetrics.titleGapAfterToggle)
+        let toggleEdge = toggleTrailingEdge / (view.window?.interfaceScale ?? 1)
+        let wanted = max(columnX + SidebarMetrics.navigationInset, toggleEdge + SidebarMetrics.titleGapAfterToggle)
         band.leadingInset = wanted - columnX
     }
 
@@ -687,13 +687,14 @@ final class SidebarResizeHandle: FlippedView {
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
         NSCursor.columnResize.set()
-        onResize?(start.width + event.locationInWindow.x - start.x, false)
+        let delta = (event.locationInWindow.x - start.x) / (window?.interfaceScale ?? 1)
+        onResize?(start.width + delta, false)
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let start else { return }
         self.start = nil
-        let delta = event.locationInWindow.x - start.x
+        let delta = (event.locationInWindow.x - start.x) / (window?.interfaceScale ?? 1)
         if delta != 0 || currentWidth != start.width { onResize?(start.width + delta, true) }
         window?.invalidateCursorRects(for: self)
         HoverSync.schedule(window)

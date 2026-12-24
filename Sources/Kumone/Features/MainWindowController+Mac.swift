@@ -58,8 +58,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.collectionBehavior.insert(.fullScreenPrimary)
         // Listed by the Window menu's own app entry instead.
         window.isExcludedFromWindowsMenu = true
-        window.contentMinSize = NSSize(width: Theme.Layout.minWindowWidth,
-                                       height: Theme.Layout.minWindowHeight)
         super.init(window: window)
         window.delegate = self
 
@@ -81,7 +79,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toggleButton.pressScale = 1
         toggleButton.postsFrameChangedNotifications = true
 
-        window.contentViewController = root
+        let scaled = InterfaceScaleController(root, minimum: NSSize(width: Theme.Layout.minWindowWidth,
+                                                                   height: Theme.Layout.minWindowHeight))
+        window.contentViewController = scaled
         window.setContentSize(NSSize(width: Theme.Layout.defaultWindowWidth,
                                      height: Theme.Layout.defaultWindowHeight))
         if !window.setFrameUsingName("KumoneMainWindow") {
@@ -89,6 +89,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         window.setFrameAutosaveName("KumoneMainWindow")
 
+        scaled.observe(window)
         observeWindow(window)
         toggleButton.isHidden = true
         settingsButton.isHidden = true
@@ -275,14 +276,17 @@ final class MainAppWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         let player = nowPlayingContainer?.controller
+        // Waking the player can move the cover and reveal a button under this
+        // very click. Resolve the target against the page the user actually saw.
+        let consumed = nowPlayingContainer?.handleMouseDown(event) == true
         player?.handleActivity(event)
         // Sliders and buttons can consume mouse-up inside a nested tracking loop.
         defer {
             if event.type == .leftMouseDown { player?.finishControlTrackingIfReleased() }
         }
+        if consumed { return }
         switch event.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            if nowPlayingContainer?.handleContextClick(event) == true { return }
             if event.window === self, let capsule = activeCapsuleSearchField() {
                 let point = capsule.convert(event.locationInWindow, from: nil)
                 if !capsule.bounds.contains(point) {

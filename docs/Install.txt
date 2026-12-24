@@ -1,4 +1,4 @@
-cloudnet 0.1.1 · 安装与首次打开
+cloudnet 0.1.2 · 安装与首次打开
 macOS 15 或更高版本 · Apple Silicon / Intel
 
 1. 退出正在运行的 Kumone 或 cloudnet。
@@ -16,12 +16,12 @@ macOS 15 或更高版本 · Apple Silicon / Intel
 如果校验值不符，或系统提示应用已损坏、会损害电脑，请停止安装。
 
 发布页及校验值
-https://github.com/swift-everything/cloudnet/releases/tag/v0.1.1
+https://github.com/swift-everything/cloudnet/releases/tag/v0.1.2
 Apple 支持
 https://support.apple.com/zh-cn/102445
 
 
-cloudnet 0.1.1 · Installation and first launch
+cloudnet 0.1.2 · Installation and first launch
 macOS 15 or later · Apple Silicon / Intel
 
 1. Quit Kumone or cloudnet if either is running.

@@ -6,6 +6,38 @@ import Testing
 @Suite("Floating player bar", .serialized)
 @MainActor
 struct PlayerBarTests {
+    @Test func songTitleUsesPlayerBarAppearanceDuringTrackChanges() throws {
+        let bar = PlayerBarView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = bar
+        defer { window.contentView = nil }
+        let glass = try #require(bar.subviews.compactMap { $0 as? GlassBackgroundView }.first)
+        let title = try #require(glass.contentView.subviews.compactMap { $0 as? MarqueeTextView }.first)
+        let light = try #require(NSAppearance(named: .aqua))
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        let layers = try #require(title.layer?.sublayers?.flatMap { $0.sublayers ?? [] }.compactMap { $0 as? CATextLayer })
+        #expect(layers.count == 2)
+        for (appearance, other, text) in [(light, dark, "Love Songs"), (dark, light, "这是需要横向滚动的很长的一首歌曲")] {
+            window.appearance = appearance
+            window.layoutIfNeeded()
+            other.performAsCurrentDrawingAppearance {
+                title.update(text: text, fontSize: 13, weight: .medium)
+            }
+            #expect(title.accessibilityValue() as? String == text)
+            for layer in layers {
+                #expect(layer.string as? String == text)
+                #expect(layer.foregroundColor == title.resolvedCGColor(.labelColor))
+            }
+            // A theme switch without a track change must also recolor both copies.
+            window.appearance = other
+            window.layoutIfNeeded()
+            for layer in layers {
+                #expect(layer.foregroundColor == title.resolvedCGColor(.labelColor))
+            }
+        }
+    }
+
     @Test func widthIsCappedAndCentredWithinThePage() throws {
         let bar = PlayerBarView()
         let glass = try #require(bar.subviews.compactMap { $0 as? GlassBackgroundView }.first)

@@ -75,6 +75,55 @@ struct TrackTableTests {
         #expect(footerHeight == 100 + list.bottomClearance)
     }
 
+    @Test func listSearchAcceptsTheFirstClickAndKeepsEditingAcrossResults() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let header = FixedHeightView(height: 120)
+        let search = CapsuleSearchField(listPlaceholder: "搜索歌单内歌曲")
+        header.addSubview(search)
+        NSLayoutConstraint.activate([
+            search.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -24),
+            search.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+        ])
+        let list = makeList(headerView: header)
+        window.contentView = list.view
+        let table = try #require(list.scrollView.documentView as? NSTableView)
+        let songs = tracks(335)
+        list.setTracks(songs)
+        table.layoutSubtreeIfNeeded()
+
+        for point in [NSPoint(x: 14, y: 16), NSPoint(x: 78, y: 16), NSPoint(x: 154, y: 4)] {
+            _ = window.makeFirstResponder(table)
+            let location = search.convert(point, to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: location,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            let target = try #require(list.view.hitTest(location) as? CapsuleSearchField)
+            #expect(target === search)
+            #expect(search.acceptsFirstMouse(for: event))
+            #expect(table.validateProposedFirstResponder(search, for: event))
+            // The unit test window is not ordered on screen.
+            target.mouseDown(with: event)
+            #expect(search.hasFocus)
+        }
+        var changes: [String] = []
+        search.onTextChange = { changes.append($0) }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let selection = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("xuan", selectedRange: NSRange(location: 4, length: 0), replacementRange: selection)
+        #expect(changes.isEmpty)
+        editor.insertText("旋转", replacementRange: selection)
+        #expect(changes.last == "旋转")
+        list.setTracks([], queue: songs)
+        table.layoutSubtreeIfNeeded()
+        let next = try #require(window.firstResponder as? NSTextView)
+        next.insertText("门", replacementRange: selection)
+        #expect(changes.last == "旋转门")
+        next.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(changes.last == "")
+        #expect(search.hasFocus)
+    }
+
     @Test func filteringKeepsTheHeaderSearchFieldEditing() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)

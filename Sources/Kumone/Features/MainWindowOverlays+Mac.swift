@@ -200,6 +200,7 @@ final class NowPlayingOverlay {
            let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
            let surface = coverPlane.layer, !cover.bounds.isEmpty, !source.bounds.isEmpty {
             let small = source.convert(source.bounds, to: coverPlane)
+            host.prepareCover(image)
             let large = host.coverFrame(in: coverPlane)
             let start = interrupted ?? (up ? small : large)
             let end = up ? large : small
@@ -216,7 +217,6 @@ final class NowPlayingOverlay {
             let wasMoving = layer.animation(forKey: "nowPlaying") != nil
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            host.prepareCover(image)
             surface.addSublayer(floating)
             coverPlane.isHidden = false
             source.alphaValue = 0
@@ -248,8 +248,29 @@ final class NowPlayingOverlay {
             layer.opacity = up ? 1 : 0
             animate("opacity", wasMoving ? (opacity ?? 1) : (up ? Float(0) : 1), layer.opacity, on: layer)
             animate("position", CGPoint(x: start.midX, y: start.midY), floating.position, on: floating)
-            animate("bounds", CGRect(origin: .zero, size: start.size), floating.bounds, on: floating)
-            animate("cornerRadius", radius ?? (up ? 6 : 10), floating.cornerRadius, on: floating)
+            if let bleed = host.coverBleed {
+                // Keep both gradient masks in photo coordinates while the
+                // entire photo scales between the thumbnail and the page.
+                let mask = bleed.mask(flipped: coverPlane.isFlipped)
+                floating.mask = mask
+                for gradient in [mask, mask.mask as? CAGradientLayer].compactMap({ $0 }) {
+                    guard let colors = gradient.colors else { continue }
+                    let solid: [Any] = Array(repeating: NSColor.black.cgColor, count: colors.count)
+                    let target = up ? colors : solid
+                    gradient.colors = target
+                    animate("colors", up ? solid : colors, target, on: gradient)
+                }
+                let from = start.width / large.width
+                let to = end.width / large.width
+                floating.bounds = CGRect(origin: .zero, size: large.size)
+                floating.transform = CATransform3DMakeScale(to, to, 1)
+                floating.cornerRadius = up ? 0 : 6 / to
+                animate("transform.scale", from, to, on: floating)
+                animate("cornerRadius", radius ?? (up ? 6 / from : 0), floating.cornerRadius, on: floating)
+            } else {
+                animate("bounds", CGRect(origin: .zero, size: start.size), floating.bounds, on: floating)
+                animate("cornerRadius", radius ?? (up ? 6 : 10), floating.cornerRadius, on: floating)
+            }
             let reveal = CABasicAnimation(keyPath: "transform.scale")
             reveal.fromValue = up ? 1.09 : 1
             reveal.toValue = up ? 1 : 1.09
@@ -276,8 +297,8 @@ final class NowPlayingOverlay {
         group.animations = [slide, fade]
         group.duration = MacMotion.smooth.duration
         group.timingFunction = MacMotion.smooth.timing
-        group.fillMode = .forwards
-        group.isRemovedOnCompletion = false
+        // The model already has the destination values. Remove the animation
+        // on completion so hit testing can resume once the page settles.
         layer.removeAnimation(forKey: "nowPlaying")
         layer.transform = up ? CATransform3DIdentity : CATransform3DMakeTranslation(0, height, 0)
         layer.opacity = up ? 1 : 0
@@ -307,8 +328,12 @@ final class NowPlayingContainerView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard isActive else { return nil }
-        return super.hitTest(point)
+        guard isActive, bounds.contains(convert(point, from: superview)) else { return nil }
+        // Keep ownership through the last frame of dismissal, even after
+        // detaching the controller. Returning nil would expose the library.
+        guard let controller, controller.view.layer?.animation(forKey: "nowPlaying") == nil,
+              let hit = super.hitTest(point), !controller.blocksInteraction(with: hit) else { return self }
+        return hit
     }
 
     override func viewDidMoveToWindow() {
@@ -316,14 +341,17 @@ final class NowPlayingContainerView: FlippedView {
         (window as? MainAppWindow)?.nowPlayingContainer = self
     }
 
-    /// AppKit can look behind transparent views for a contextual menu. Only
-    /// search the player's hit path, including comment cells and audio output.
-    func handleContextClick(_ event: NSEvent) -> Bool {
-        guard isActive, let window, window === event.window,
-              event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
-              let superview, bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+    func handleMouseDown(_ event: NSEvent) -> Bool {
+        guard isActive, event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown,
+              let window, window === event.window, let superview,
+              let hit = hitTest(superview.convert(event.locationInWindow, from: nil)) else { return false }
+        if hit === self { return true }
 
-        var target = hitTest(superview.convert(event.locationInWindow, from: nil))
+        // AppKit can look behind transparent views for a contextual menu.
+        // Only search the player's hit path, including comment cells and audio output.
+        guard event.type == .rightMouseDown ||
+              (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else { return false }
+        var target: NSView? = hit
         while let view = target, view !== self {
             if let menu = view.menu(for: event) {
                 NSMenu.popUpContextMenu(menu, with: event, for: view)

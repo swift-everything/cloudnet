@@ -70,12 +70,16 @@ final class DetailHeaderView: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // Leave the actions and search usable on narrow pages and at high zoom.
+        let coverSize = coverShadow.widthAnchor.constraint(equalToConstant: 200)
+        coverSize.priority = NSLayoutConstraint.Priority(740)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 210),
             coverShadow.leadingAnchor.constraint(equalTo: leadingAnchor),
-            coverShadow.bottomAnchor.constraint(equalTo: bottomAnchor),
-            coverShadow.widthAnchor.constraint(equalToConstant: 200),
-            coverShadow.heightAnchor.constraint(equalToConstant: 200),
+            coverShadow.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 5),
+            coverShadow.heightAnchor.constraint(equalTo: coverShadow.widthAnchor),
+            coverShadow.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
+            coverSize,
             topStack.leadingAnchor.constraint(equalTo: coverShadow.trailingAnchor, constant: 24),
             topStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             topStack.topAnchor.constraint(equalTo: topAnchor),

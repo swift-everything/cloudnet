@@ -16,7 +16,7 @@ final class PlaylistDetailViewController: NSViewController, StackPageRevealing {
     private var downloadControl: CollectionDownloadControl?
     private var subscribeButton: CapsuleButton?
     private var sortButton: IconButton?
-    private let searchField = ListSearchField(placeholder: String(localized: "搜索歌单内歌曲"))
+    private let searchField = CapsuleSearchField(listPlaceholder: String(localized: "搜索歌单内歌曲"))
     private var headerKind: HeaderKind?
     private var footerStatus: PlaylistPageModel.Status?
     private var footerError: String?
@@ -56,7 +56,7 @@ final class PlaylistDetailViewController: NSViewController, StackPageRevealing {
                 self?.model.content.replaceRecommendation(rejected, with: replacement)
             }
         }
-        searchField.onChange = { [weak self] text in self?.model.content.filter = text }
+        searchField.onTextChange = { [weak self] text in self?.model.content.filter = text }
         model.onChange = { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }
         refresh()
         model.reloadIfNeeded()
@@ -157,7 +157,7 @@ final class PlaylistDetailViewController: NSViewController, StackPageRevealing {
             trailing.addArrangedSubview(sort)
             sortButton = sort
         }
-        searchField.text = model.content.filter
+        searchField.stringValue = model.content.filter
         trailing.addArrangedSubview(searchField)
         header.setTrailingAccessory(trailing)
         self.header = header
@@ -199,7 +199,10 @@ final class PlaylistDetailViewController: NSViewController, StackPageRevealing {
     }
 
     private func refreshFooter() {
-        let status = model.status(searchNotes: false)
+        var status = model.status(searchNotes: false)
+        if status == .none, model.isFiltering, shownTracks.isEmpty {
+            status = .empty(String(localized: "没有匹配的歌曲"))
+        }
         let error = model.detail != nil ? model.content.errorMessage : nil
         guard status != footerStatus || error != footerError else { return }
         footerStatus = status

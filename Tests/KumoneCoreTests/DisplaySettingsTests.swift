@@ -99,6 +99,132 @@ struct DisplaySettingsTests {
         }
     }
 
+    @Test func interfaceScaleUsesLogicalDisplaySizeAndFitsSmallScreens() {
+        let auto = MacInterfaceScale.automatic
+        for (width, height, expected) in [(1512, 993, 1.0), (1920, 1080, 1.0), (2560, 1080, 1.0),
+                                          (2560, 1440, 1.25), (1440, 2560, 1.25), (3200, 1800, 1.5),
+                                          (3840, 2160, 1.75)] {
+            let size = NSSize(width: width, height: height)
+            #expect(auto.factor(for: size) == CGFloat(expected))
+            #expect(MacInterfaceScale.standard.factor(for: size) == 1)
+            #expect(MacInterfaceScale.larger.factor(for: size) == 1.5)
+        }
+        let screen = NSSize(width: 1512, height: 993)
+        let available = NSSize(width: 1512, height: 948)
+        let minimum = NSSize(width: Theme.Layout.minWindowWidth, height: Theme.Layout.minWindowHeight)
+        let capped = MacInterfaceScale.maximum.fittedFactor(for: screen, available: available, minimum: minimum)
+        #expect(capped > 1.4 && capped < 1.5)
+        #expect(minimum.width * capped <= available.width)
+        #expect(minimum.height * capped <= available.height)
+        let desktop = NSSize(width: 2560, height: 1440)
+        #expect(MacInterfaceScale.maximum.fittedFactor(for: desktop, available: desktop, minimum: minimum) == 2)
+    }
+
+    @Test func interfaceScaleUpdatesTheOpenWindowAndPreservesHitTesting() throws {
+        let settings = SettingsManager.shared
+        let original = settings.interfaceScale
+        let key = SettingsManager.Keys.interfaceScale
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            settings.interfaceScale = original
+            UserDefaults.standard.set(saved, forKey: key)
+        }
+        settings.interfaceScale = .standard
+        let page = NSViewController()
+        page.view = FlippedView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let button = NSView(frame: NSRect(x: 160, y: 40, width: 40, height: 32))
+        page.view.addSubview(button)
+        let host = InterfaceScaleController(page, minimum: NSSize(width: 240, height: 160))
+        let window = NSWindow(contentRect: page.view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentViewController = host
+        host.observe(window)
+        defer { window.contentViewController = nil }
+        let form = SettingsViewController()
+        func findPicker(_ parent: NSView) -> FormPopUp<MacInterfaceScale>? {
+            if let picker = parent as? FormPopUp<MacInterfaceScale> { return picker }
+            for child in parent.subviews {
+                if let picker = findPicker(child) { return picker }
+            }
+            return nil
+        }
+        let picker = try #require(findPicker(form.view))
+        #expect(picker.selectedValue == .standard)
+        picker.onSelect?(.large)
+        #expect(UserDefaults.standard.integer(forKey: key) == 125)
+        #expect(window.interfaceScale == 1.25)
+        #expect(page.view.frame.size == NSSize(width: 640, height: 480))
+        let center = button.convert(NSPoint(x: 20, y: 16), to: host.view)
+        #expect(center.x == 225)
+        let hit = host.view.hitTest(host.view.convert(center, to: host.view.superview))
+        #expect(hit === button)
+        settings.interfaceScale = .standard
+        #expect(page.view.frame.size == NSSize(width: 800, height: 600))
+        #expect(picker.selectedValue == .standard)
+    }
+
+    @Test func immersiveCoverSwitchPersistsAndUpdatesTheOpenPlayer() throws {
+        let settings = SettingsManager.shared
+        let defaults = UserDefaults.standard
+        let keys = [SettingsManager.Keys.immersiveCover, SettingsManager.Keys.nowPlayingMode]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        let original = (settings.immersiveCover, settings.nowPlayingMode)
+        defer {
+            (settings.immersiveCover, settings.nowPlayingMode) = original
+            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+        }
+        settings.nowPlayingMode = .classic
+        settings.immersiveCover = false
+        let card = LyricsOptionsViewController(placement: .player)
+        let stack = try #require(card.view as? NSStackView)
+        stack.layoutSubtreeIfNeeded()
+        let switches = stack.arrangedSubviews.compactMap { $0 as? NSStackView }
+            .flatMap { $0.arrangedSubviews.compactMap { $0 as? FormSwitch } }
+        try #require(switches.count == 1)
+        let toggle = switches[0]
+        #expect(!toggle.isOn)
+        let page = NowPlayingViewController()
+        page.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 750)
+        page.view.layoutSubtreeIfNeeded()
+        let cover = try #require(page.coverView)
+        let square = cover.frame
+        toggle.onChange?(true)
+        page.view.layoutSubtreeIfNeeded()
+        #expect(page.coverBleed == nil)
+        page.prepareCover(NSImage(size: NSSize(width: 100, height: 100)))
+        let bleed = try #require(page.coverBleed)
+        #expect(cover.frame == bleed.frame)
+        #expect(cover.frame.width > square.width)
+        #expect(toggle.isOn)
+        #expect(defaults.bool(forKey: SettingsManager.Keys.immersiveCover))
+        settings.nowPlayingMode = .vinyl
+        page.view.layoutSubtreeIfNeeded()
+        #expect(page.coverBleed == nil)
+        settings.nowPlayingMode = .classic
+        settings.immersiveCover = false
+        page.view.layoutSubtreeIfNeeded()
+        #expect(cover.frame == square)
+        #expect(!toggle.isOn)
+    }
+
+    @Test func immersiveCoverShadeTracksControlsAndFlippedTransitionPlane() throws {
+        for size in [CGSize(width: 960, height: 660), CGSize(width: 1512, height: 982), CGSize(width: 1800, height: 720)] {
+            for column in [true, false] {
+                let layout = ImmersivePlayerLayout(size: size, hasColumn: column, vinyl: false)
+                let cover = ImmersiveCover(layout: layout, size: size, hasColumn: column, controlsHidden: false)
+                let idle = ImmersiveCover(layout: layout, size: size, hasColumn: column, controlsHidden: true)
+                #expect(idle.frame == cover.frame)
+                #expect(abs(cover.frame.midX - layout.artwork.midX) <= 0.5)
+                let shade = try #require(cover.mask().mask as? CAGradientLayer)
+                let planeShade = try #require(cover.mask(flipped: true).mask as? CAGradientLayer)
+                #expect(shade.startPoint == planeShade.endPoint)
+                #expect(shade.endPoint == planeShade.startPoint)
+                let last = try #require(shade.locations?.last)
+                #expect(cover.frame.minY + cover.frame.height * CGFloat(last.doubleValue) <= layout.metadata.minY + 1)
+                #expect(idle.controlsStart == nil)
+            }
+        }
+    }
+
     @Test func immersiveBackgroundSettingsAreLocalToThePlayerCard() throws {
         let defaults = UserDefaults.standard
         let settings = SettingsManager.shared
@@ -262,21 +388,82 @@ struct DisplaySettingsTests {
         let gap = NSPoint(x: 490, y: 290)
         let row = NSPoint(x: 600, y: 130)
         let right = try click(.rightMouseDown, at: gap)
-        #expect(!overlay.handleContextClick(right))
+        #expect(!overlay.handleMouseDown(right))
+        let page = NowPlayingViewController()
+        overlay.controller = page
+        defer { overlay.controller = nil }
         overlay.isActive = true
-        #expect(overlay.handleContextClick(right))
+        #expect(overlay.handleMouseDown(right))
         let left = try click(.leftMouseDown, at: row)
-        #expect(!overlay.handleContextClick(left))
+        #expect(!overlay.handleMouseDown(left))
         window.sendEvent(try click(.rightMouseDown, at: row))
         window.sendEvent(try click(.leftMouseDown, at: row, flags: .control))
         #expect(comment.queries == 2)
         #expect(playlist.queries == 0)
         overlay.isActive = false
-        #expect(!overlay.handleContextClick(right))
+        #expect(!overlay.handleMouseDown(right))
         #expect(HoverSync.containsHit(playlist, at: right.locationInWindow))
     }
 
     #if DEBUG
+    @Test func hiddenPlayerButtonsOnlyWakeControlsAndNeverReachTheLibrary() throws {
+        final class ClickProbe: NSView {
+            var clicks = 0
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+            override func mouseDown(with event: NSEvent) { clicks += 1 }
+        }
+
+        let settings = SettingsManager.shared
+        let original = settings.idleControls
+        let stored = UserDefaults.standard.object(forKey: "mac.idleControls")
+        defer {
+            settings.idleControls = original
+            UserDefaults.standard.set(stored, forKey: "mac.idleControls")
+        }
+        settings.idleControls = 2
+        let bounds = NSRect(x: 0, y: 0, width: 1020, height: 740)
+        let window = MainAppWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let shell = FlippedView(frame: bounds)
+        let library = ClickProbe(frame: bounds)
+        let overlay = NowPlayingContainerView(frame: bounds)
+        window.contentView = shell
+        shell.addSubview(library)
+        shell.addSubview(overlay)
+        let page = NowPlayingViewController()
+        page.view.frame = bounds
+        overlay.addSubview(page.view)
+        page.view.layoutSubtreeIfNeeded()
+        overlay.isActive = true
+        overlay.controller = page
+        defer { overlay.controller = nil; window.contentView = nil }
+
+        let transport = try #require(page.view.subviews.first { $0 is TransportRowView })
+        let button = ClickProbe(frame: transport.bounds)
+        transport.addSubview(button)
+        let point = NSPoint(x: transport.frame.midX, y: transport.frame.midY)
+        let location = page.view.convert(point, to: nil)
+        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: location,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1))
+
+        #expect(transport.alphaValue == 0)
+        #expect(overlay.hitTest(point) === overlay)
+        #expect(overlay.handleMouseDown(click))
+        window.sendEvent(click)
+        #expect(page.debugIdleTimer != nil)
+        #expect(button.clicks == 0 && library.clicks == 0)
+
+        settings.idleControls = 0
+        page.beginIdle()
+        #expect(overlay.hitTest(point) === button)
+        #expect(!overlay.handleMouseDown(click))
+        overlay.controller = nil
+        #expect(overlay.handleMouseDown(click))
+        overlay.isActive = false
+        #expect(!overlay.handleMouseDown(click))
+        #expect(HoverSync.containsHit(library, at: location))
+    }
+
     @Test func immersiveIdleIgnoresLyricsAndStationaryPointerButRearmsAtHiddenControls() async throws {
         let settings = SettingsManager.shared
         let original = settings.idleControls

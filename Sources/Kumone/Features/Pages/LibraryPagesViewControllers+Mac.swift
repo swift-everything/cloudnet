@@ -252,10 +252,11 @@ final class CloudViewController: NSViewController {
     private let model = CloudLibraryContent()
     private let list = TrackListController(style: .compact, rowLayout: .compactLibrary)
     private let headerStack = PageStack(spacing: 16)
+    private let statusStack = PageStack(spacing: 16)
     private let sizeLabel = NSTextField.label(font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
     private let playAll = GradientCapsuleButton(title: String(localized: "播放全部"), symbol: "play.fill", fontSize: 12.5,
                                                 horizontalPadding: 14, verticalPadding: 7, shadowOpacity: 0)
-    private let searchField = ListSearchField(placeholder: String(localized: "搜索云盘歌曲"))
+    private let searchField = CapsuleSearchField(listPlaceholder: String(localized: "搜索云盘歌曲"))
     private let summaryLabel = NSTextField.label(font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
     private var stateKey: String?
     private var footerKey: String?
@@ -279,7 +280,15 @@ final class CloudViewController: NSViewController {
             guard let self else { return }
             PlayerService.shared.play(tracks: self.model.tracks, source: .cloud, context: .cloud)
         }
-        searchField.onChange = { [weak self] text in self?.model.filter = text }
+        searchField.onTextChange = { [weak self] text in self?.model.filter = text }
+        let row = NSStackView()
+        row.setViews([sizeLabel], in: .leading)
+        row.setViews([playAll, searchField], in: .trailing)
+        row.spacing = 8
+        row.edgeInsets = NSEdgeInsets(top: 0, left: Theme.Layout.contentInset, bottom: 0, right: Theme.Layout.contentInset)
+        headerStack.addFull(MusicPageTypography.heading(title ?? ""))
+        headerStack.addFull(row)
+        headerStack.addFull(statusStack)
         list.setHeader(headerStack, insets: NSEdgeInsets(top: Theme.Layout.pageTopPadding, left: 0, bottom: 16, right: 0))
         coalescedChanges(of: model) { [weak self] in PageTransition.whenIdle(self) { self?.refresh() } }.store(in: &bag)
         refresh()
@@ -312,12 +321,8 @@ final class CloudViewController: NSViewController {
         else { key = "list" }
         guard key != stateKey else { return }
         stateKey = key
-        let row = NSStackView()
-        row.setViews([sizeLabel], in: .leading)
-        row.setViews([playAll, searchField], in: .trailing)
-        row.spacing = 8
-        row.edgeInsets = NSEdgeInsets(top: 0, left: Theme.Layout.contentInset, bottom: 0, right: Theme.Layout.contentInset)
-        var views: [NSView] = [MusicPageTypography.heading(title ?? ""), row]
+        // Keep the editor attached when switching between matches and an empty list.
+        var views: [NSView] = []
         switch key {
         case "loading": views.append(SpinnerRow(verticalPadding: 140, large: true))
         case "empty":
@@ -338,7 +343,8 @@ final class CloudViewController: NSViewController {
                 Task { await self?.model.load() }
             })
         }
-        headerStack.replaceAll(views)
+        statusStack.replaceAll(views)
+        statusStack.isHidden = views.isEmpty
         list.headerDidChange()
     }
 

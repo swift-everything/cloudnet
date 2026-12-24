@@ -26,6 +26,8 @@ final class SongCommentsViewController: NSViewController {
         didSet { if isActive { loadIfNeeded() } }
     }
 
+    var onRepliesVisibilityChange: ((Bool) -> Void)?
+    private let mainPage = FlippedView()
     private let list = CommentListView()
     private lazy var sortControl = GlassSegmentedControl(titles: SongCommentsContent.Sort.allCases.map(\.title),
                                                          controlSize: .small)
@@ -52,6 +54,8 @@ final class SongCommentsViewController: NSViewController {
             root.appearance = NSAppearance(named: .darkAqua)
         }
 
+        root.clipsToBounds = true
+        root.addPinned(mainPage)
         let header = style == .sheet ? makeHeader() : nil
         let divider = NSBox()
         divider.boxType = .separator
@@ -73,29 +77,29 @@ final class SongCommentsViewController: NSViewController {
         if let header { views += [header, divider] }
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(view)
+            mainPage.addSubview(view)
         }
         var constraints: [NSLayoutConstraint] = [
-            list.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            list.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: mainPage.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: mainPage.trailingAnchor),
+            list.bottomAnchor.constraint(equalTo: mainPage.bottomAnchor),
         ]
         if let header {
             constraints += [
-                header.topAnchor.constraint(equalTo: root.topAnchor),
-                header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                header.topAnchor.constraint(equalTo: mainPage.topAnchor),
+                header.leadingAnchor.constraint(equalTo: mainPage.leadingAnchor),
+                header.trailingAnchor.constraint(equalTo: mainPage.trailingAnchor),
                 divider.topAnchor.constraint(equalTo: header.bottomAnchor),
-                divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                divider.leadingAnchor.constraint(equalTo: mainPage.leadingAnchor),
+                divider.trailingAnchor.constraint(equalTo: mainPage.trailingAnchor),
                 sortControl.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 10),
-                sortControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                sortControl.leadingAnchor.constraint(equalTo: mainPage.leadingAnchor, constant: 16),
                 list.topAnchor.constraint(equalTo: sortControl.bottomAnchor, constant: 8),
                 root.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
                 root.heightAnchor.constraint(greaterThanOrEqualToConstant: 420),
             ]
         } else {
-            constraints.append(list.topAnchor.constraint(equalTo: root.topAnchor, constant: 4))
+            constraints.append(list.topAnchor.constraint(equalTo: mainPage.topAnchor, constant: 4))
         }
         NSLayoutConstraint.activate(constraints)
         if style == .sheet {
@@ -259,7 +263,7 @@ final class SongCommentsViewController: NSViewController {
 
     private func openFloor(_ comment: SongComment) {
         guard floor == nil else { return }
-        let floorContent = CommentFloorContent(threadID: content.threadID, parent: comment)
+        let floorContent = content.replies(to: comment)
         let controller = CommentFloorViewController(track: track, content: floorContent, embedded: style == .embedded)
         controller.onBack = { [weak self] in self?.closeFloor() }
         controller.onShare = { [weak self] comment in self?.share(comment) }
@@ -271,38 +275,40 @@ final class SongCommentsViewController: NSViewController {
         } else {
             view.addSubview(controller.view)
         }
+        // The embedded page is transparent. Keep the original table mounted
+        // for its scroll position, but out of drawing and hit testing.
         floor = controller
-        slide(controller.view, in: true)
+        mainPage.isHidden = true
+        onRepliesVisibilityChange?(true)
+        reveal(controller.view, forward: true)
         Task { await floorContent.loadFirstPage() }
     }
 
     private func closeFloor() {
         guard let floor else { return }
+        floor.view.removeFromSuperview()
+        floor.removeFromParent()
         self.floor = nil
-        slide(floor.view, in: false) {
-            floor.view.removeFromSuperview()
-            floor.removeFromParent()
-        }
+        mainPage.isHidden = false
+        onRepliesVisibilityChange?(false)
+        reveal(mainPage, forward: false)
     }
 
-    private func slide(_ view: NSView, in appearing: Bool, completion: (() -> Void)? = nil) {
-        view.wantsLayer = true
-        guard let layer = view.layer, !MacMotion.reduceMotion else {
-            completion?()
-            return
-        }
-        let width = self.view.bounds.width
-        CATransaction.begin()
-        CATransaction.setCompletionBlock(completion)
+    /// Animate only the incoming page so rapid back/reopen never stacks two lists.
+    private func reveal(_ page: NSView, forward: Bool) {
+        guard page.window != nil, !MacMotion.reduceMotion else { return }
+        page.wantsLayer = true
         let move = CABasicAnimation(keyPath: "transform.translation.x")
-        move.fromValue = appearing ? width : 0
-        move.toValue = appearing ? 0 : width
-        move.duration = 0.3
-        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
-        move.fillMode = .forwards
-        move.isRemovedOnCompletion = appearing
-        layer.add(move, forKey: "slide")
-        CATransaction.commit()
+        move.fromValue = forward ? 18 : -18
+        move.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        let transition = CAAnimationGroup()
+        transition.animations = [move, fade]
+        transition.duration = 0.2
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        page.layer?.add(transition, forKey: "commentPage")
     }
 
     #if DEBUG
@@ -396,19 +402,12 @@ final class CommentFloorViewController: NSViewController, CommentListViewDelegat
         let root = FlippedView()
         root.wantsLayer = true
         root.setAccessibilityIdentifier("songCommentFloor")
-        let background: NSView
-        if embedded {
-            // The now-playing backdrop shows through; a tint keeps the list
-            // beneath from reading through it.
-            background = NSView()
-            background.wantsLayer = true
-            background.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
-        } else {
+        if !embedded {
             let effect = NSVisualEffectView()
             effect.material = .windowBackground
             effect.blendingMode = .withinWindow
             effect.state = .active
-            background = effect
+            root.addPinned(effect)
         }
         let back = IconButton(symbol: "chevron.left", size: 13, side: 28, help: String(localized: "返回"))
         back.symbolWeight = .semibold
@@ -423,15 +422,11 @@ final class CommentFloorViewController: NSViewController, CommentListViewDelegat
         let divider = NSBox()
         divider.boxType = .separator
         divider.alphaValue = 0.4
-        for view in [background, back, titleLabel, divider, list] as [NSView] {
+        for view in [back, titleLabel, divider, list] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            background.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            background.topAnchor.constraint(equalTo: root.topAnchor),
-            background.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             back.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
             back.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             titleLabel.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 4),

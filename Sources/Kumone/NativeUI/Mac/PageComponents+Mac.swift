@@ -9,7 +9,6 @@
 // - (播放全部 is `GradientCapsuleButton`, `PageScrollView+Mac.swift`.)
 // - `CapsuleButton`: the `.primary.opacity(0.06)` capsule (收藏, 心动模式, 下载任务…).
 // - `CircleIconButton`: an icon in a 0.06 circle (share).
-// - `ListSearchField`: the in-list search capsule at the end of an action row.
 // - `SpinnerRow`: a small spinner with an optional note, centered.
 // - `NSView.fixedHeight(_:)` / `fixedSize(_:_:)`: Auto Layout size shorthands.
 import AppKit
@@ -281,87 +280,6 @@ final class CircleIconButton: PressableControl {
     }
 
     private func updateFill() { layer?.backgroundColor = resolvedCGColor(.primary(0.06)) }
-}
-
-/// The in-list search capsule (SwiftUI `ListFilterField`): magnifying glass and a
-/// 130pt plain field in a `.primary.opacity(0.05)` capsule. Text changes
-/// (committed, not mid-composition) go to `onChange`.
-final class ListSearchField: NSView, NSTextFieldDelegate {
-    var onChange: ((String) -> Void)?
-    private let field = NSTextField()
-    private let icon = NSImageView()
-
-    init(placeholder: String) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        icon.image = NSImage.symbol("magnifyingglass", pointSize: 11)
-        icon.contentTintColor = .secondaryLabelColor
-        field.placeholderString = placeholder
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: 12)
-        field.usesSingleLineMode = true
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.isScrollable = true
-        field.delegate = self
-        field.setAccessibilityLabel(placeholder)
-        let stack = NSStackView(views: [icon, field])
-        stack.spacing = 6
-        // Hug the label: the capsule never grows to fill a row.
-        stack.setHuggingPriority(.required, for: .horizontal)
-        stack.setHuggingPriority(.required, for: .vertical)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            field.widthAnchor.constraint(equalToConstant: 130),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 10),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 28),
-        ])
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        updateFill()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    var text: String {
-        get { field.stringValue }
-        set { if field.stringValue != newValue { field.stringValue = newValue } }
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height / 2
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateFill()
-    }
-
-    private func updateFill() { layer?.backgroundColor = resolvedCGColor(.primary(0.05)) }
-
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(field) }
-
-    func controlTextDidChange(_ obj: Notification) {
-        // Marked text belongs to the input method until it is committed.
-        if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return }
-        onChange?(field.stringValue)
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.cancelOperation(_:)), !field.stringValue.isEmpty {
-            field.stringValue = ""
-            onChange?("")
-            return true
-        }
-        return false
-    }
 }
 
 /// A centered small spinner with an optional note.
